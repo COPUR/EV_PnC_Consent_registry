@@ -17,7 +17,7 @@ RC-CAT-*, RC-GRANT-*, RC-REC-*, RC-REV-*, RC-RIGHTS-*, RC-LEGAL-*, RC-TEN-* (see
 
 ## Tech stack
 
-Kotlin, Spring Boot 3, PostgreSQL, Kafka
+Java 25, Spring Boot 4, Gradle; PostgreSQL and Kafka to come
 
 ## Infrastructure (BOM)
 
@@ -27,13 +27,25 @@ PostgreSQL HA, Kafka, HSM/KMS, K8s
 
 Stateless API pods scale horizontally; PostgreSQL partitioned by tenant when a second tenant arrives; propagation workers scale on Kafka lag
 
+## Run and test
+
+Needs a JDK (Gradle downloads JDK 25 if it is missing).
+
+```bash
+./gradlew bootRun   # starts the API on http://localhost:8080
+curl http://localhost:8080/actuator/health
+./gradlew check     # lint (Checkstyle) and tests, including the end-to-end smoke test
+```
+
+CI (`.github/workflows/ci.yml`) runs `./gradlew check` on every pull request; the secrets scan runs in `auditor.yml`.
+
 ## Ownership
 
-Backend team A · Visibility: public · Wave 1: now (Phase 0–1, Nov 2026 – Feb 2027)
+Owning squad: **CON Consent** (consent-agent, Kaneo board CON) · Backend team A · Visibility: public · Wave 1: now (Phase 0–1, Nov 2026 – Feb 2027)
 
 ## Status
 
-Scaffold only. Not production ready.
+Walking skeleton: a Spring Boot app with a health endpoint and a smoke test. Not production ready.
 
 ## License
 
