@@ -3,6 +3,9 @@ package com.evpnc.consent.registry.grants;
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.ConsentPurpose;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
+import com.evpnc.consent.registry.notices.ConsentNotice;
+import com.evpnc.consent.registry.notices.NoticeService;
+import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
 import com.evpnc.consent.registry.receipts.ReceiptService;
@@ -38,6 +41,8 @@ public class GrantService {
     private final CatalogueService catalogueService;
     private final SafeguardService safeguardService;
     private final ReceiptService receiptService;
+    private final NoticeService noticeService;
+    private final PropagationService propagationService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
     private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
@@ -47,12 +52,18 @@ public class GrantService {
             CatalogueService catalogueService,
             SafeguardService safeguardService,
             ReceiptService receiptService,
+            NoticeService noticeService,
+            PropagationService propagationService,
             TenantScopeService tenantScopeService,
             Clock clock) {
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository must not be null");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
         this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService must not be null");
         this.receiptService = Objects.requireNonNull(receiptService, "receiptService must not be null");
+        this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null");
+        this.propagationService = Objects.requireNonNull(
+                propagationService,
+                "propagationService must not be null");
         this.tenantScopeService = Objects.requireNonNull(
                 tenantScopeService,
                 "tenantScopeService must not be null");
@@ -90,9 +101,24 @@ public class GrantService {
                     "expiresAt must be in the future");
         }
 
+        String language = (command.language() == null || command.language().isBlank())
+                ? "tr"
+                : command.language().trim().toLowerCase(Locale.ROOT);
         RoamingHub hub = catalogueService.requireActiveHub(command.tenantId(), command.hubId());
         ConsentPurpose purpose = catalogueService.requireActivePurpose(command.tenantId(), command.purposeCode());
-        validatePinnedNotice(purpose, command.noticeVersion(), command.noticeContentHash());
+        Optional<ConsentNotice> activeNotice = noticeService.findActiveNotice(
+                command.tenantId(),
+                purpose.purposeCode(),
+                language);
+        String pinnedNoticeVersion = activeNotice.map(ConsentNotice::noticeVersion)
+                .orElse(purpose.noticeVersion());
+        String pinnedNoticeHash = activeNotice.map(ConsentNotice::contentHash)
+                .orElse(purpose.noticeContentHash());
+        validatePinnedNotice(
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
+                command.noticeVersion(),
+                command.noticeContentHash());
         Set<String> resolvedCategories = catalogueService.resolveAndValidateDataCategories(
                 purpose,
                 command.dataCategories());
@@ -112,9 +138,6 @@ public class GrantService {
         CollectionMethod method = command.collectionMethod() != null
                 ? command.collectionMethod()
                 : CollectionMethod.EXPLICIT_OPT_IN;
-        String language = (command.language() == null || command.language().isBlank())
-                ? "tr"
-                : command.language().trim().toLowerCase(Locale.ROOT);
 
         ConsentReceipt receipt = receiptService.issueReceipt(new ReceiptIssueCommand(
                 grantId,
@@ -132,8 +155,8 @@ public class GrantService {
                 purpose.title(),
                 purpose.description(),
                 purpose.defaultLegalBasis(),
-                purpose.noticeVersion(),
-                purpose.noticeContentHash(),
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
                 resolvedCategories,
                 safeguard.safeguardId(),
                 safeguard.mechanism().name(),
@@ -153,8 +176,8 @@ public class GrantService {
                 resolvedCategories,
                 GrantStatus.ACTIVE,
                 purpose.defaultLegalBasis(),
-                purpose.noticeVersion(),
-                purpose.noticeContentHash(),
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
                 safeguard.safeguardId(),
                 safeguard.mechanism(),
                 source,
@@ -286,9 +309,20 @@ public class GrantService {
                     initiatedBy,
                     revocationReceipt.receiptId());
             grantRepository.save(revoked);
-            grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
+            GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
                     revoked,
                     initiatedBy,
+                    command.correlationId()));
+            propagationService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                    revoked.tenantId(),
+                    revoked.grantId(),
+                    revokedEvent.eventId(),
+                    revoked.version(),
+                    revoked.driverRef(),
+                    revoked.hubId(),
+                    revoked.purposeCode(),
+                    revoked.revocationReason().name(),
+                    revokedAt,
                     command.correlationId()));
             if (normalizedKey != null) {
                 grantRepository.saveIdempotencyEntry(
@@ -374,18 +408,19 @@ public class GrantService {
     }
 
     private static void validatePinnedNotice(
-            ConsentPurpose purpose,
+            String expectedVersion,
+            String expectedHash,
             String requestedNoticeVersion,
             String requestedNoticeHash) {
         if (requestedNoticeVersion != null && !requestedNoticeVersion.isBlank()
-                && !purpose.noticeVersion().equals(requestedNoticeVersion.trim())) {
+                && !expectedVersion.equals(requestedNoticeVersion.trim())) {
             throw new DomainException(
                     ErrorKind.BAD_REQUEST,
                     "NOTICE_VERSION_MISMATCH",
-                    "Requested noticeVersion does not match active catalogue version " + purpose.noticeVersion());
+                    "Requested noticeVersion does not match active catalogue version " + expectedVersion);
         }
         if (requestedNoticeHash != null && !requestedNoticeHash.isBlank()
-                && !purpose.noticeContentHash().equals(requestedNoticeHash.trim())) {
+                && !expectedHash.equalsIgnoreCase(requestedNoticeHash.trim())) {
             throw new DomainException(
                     ErrorKind.BAD_REQUEST,
                     "NOTICE_HASH_MISMATCH",

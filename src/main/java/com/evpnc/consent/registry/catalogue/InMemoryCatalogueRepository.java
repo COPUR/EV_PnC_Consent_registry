@@ -1,11 +1,8 @@
 package com.evpnc.consent.registry.catalogue;
 
+import com.evpnc.consent.registry.shared.CanonicalNoticeHasher;
 import com.evpnc.consent.registry.tenancy.TenantId;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -155,61 +152,52 @@ public class InMemoryCatalogueRepository implements CatalogueRepository {
 
     private static Map<String, ConsentPurpose> buildCanonicalPurposes() {
         Map<String, ConsentPurpose> purposes = new LinkedHashMap<>();
-        purposes.put("ROAMING_TOKEN_SYNC", new ConsentPurpose(
-                CANONICAL_SCOPE,
+        purposes.put("ROAMING_TOKEN_SYNC", canonicalPurpose(
                 "ROAMING_TOKEN_SYNC",
                 "Roaming Token Synchronization",
                 "Synchronize pseudonymous OCPI token references to roaming hubs",
-                Set.of("OCPI_TOKEN_UID", "CONTRACT_ID"),
-                "EXPLICIT_CONSENT",
-                "v1.0.0",
-                sha256("notice:v1.0.0:ROAMING_TOKEN_SYNC"),
-                true,
-                SEEDED_AT));
-        purposes.put("ROAMING_SESSION_AUTH", new ConsentPurpose(
-                CANONICAL_SCOPE,
+                Set.of("OCPI_TOKEN_UID", "CONTRACT_ID")));
+        purposes.put("ROAMING_SESSION_AUTH", canonicalPurpose(
                 "ROAMING_SESSION_AUTH",
                 "Roaming Session Authorization",
                 "Real-time authorization of EV roaming charging sessions",
-                Set.of("OCPI_TOKEN_UID", "SESSION_REF", "AUTHORIZATION_REF"),
-                "EXPLICIT_CONSENT",
-                "v1.0.0",
-                sha256("notice:v1.0.0:ROAMING_SESSION_AUTH"),
-                true,
-                SEEDED_AT));
-        purposes.put("PNC_CERTIFICATE_PROVISIONING", new ConsentPurpose(
-                CANONICAL_SCOPE,
+                Set.of("OCPI_TOKEN_UID", "SESSION_REF", "AUTHORIZATION_REF")));
+        purposes.put("PNC_CERTIFICATE_PROVISIONING", canonicalPurpose(
                 "PNC_CERTIFICATE_PROVISIONING",
                 "Plug and Charge Certificate Provisioning",
                 "Provision pseudonymous EMAID contract certificates via hub certificate pool",
-                Set.of("EMAID", "PCID_REF"),
-                "EXPLICIT_CONSENT",
-                "v1.0.0",
-                sha256("notice:v1.0.0:PNC_CERTIFICATE_PROVISIONING"),
-                true,
-                SEEDED_AT));
-        purposes.put("ROAMING_CDR_SETTLEMENT", new ConsentPurpose(
-                CANONICAL_SCOPE,
+                Set.of("EMAID", "PCID_REF")));
+        purposes.put("ROAMING_CDR_SETTLEMENT", canonicalPurpose(
                 "ROAMING_CDR_SETTLEMENT",
                 "Roaming CDR Settlement",
                 "Process pseudonymous charge detail records for roaming settlement",
-                Set.of("CDR_REF", "SESSION_REF", "PAYMENT_REF"),
-                "EXPLICIT_CONSENT",
-                "v1.0.0",
-                sha256("notice:v1.0.0:ROAMING_CDR_SETTLEMENT"),
-                true,
-                SEEDED_AT));
+                Set.of("CDR_REF", "SESSION_REF", "PAYMENT_REF")));
         return Map.copyOf(purposes);
     }
 
-    private static String sha256(String input) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            return "sha256:" + HexFormat.of().formatHex(hash);
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
-        }
+    private static ConsentPurpose canonicalPurpose(
+            String purposeCode,
+            String title,
+            String description,
+            Set<String> dataCategories) {
+        String noticeVersion = "v1.0.0";
+        String noticeHash = CanonicalNoticeHasher.computeHash(
+                purposeCode,
+                noticeVersion,
+                "tr",
+                title,
+                description);
+        return new ConsentPurpose(
+                CANONICAL_SCOPE,
+                purposeCode,
+                title,
+                description,
+                dataCategories,
+                "EXPLICIT_CONSENT",
+                noticeVersion,
+                noticeHash,
+                true,
+                SEEDED_AT);
     }
 
     private record TenantKey(TenantId tenantId, String key) {

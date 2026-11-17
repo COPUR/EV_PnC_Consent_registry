@@ -45,7 +45,16 @@ Owning squad: **CON Consent** (consent-agent, Kaneo board CON) · Backend team A
 
 ## Status
 
-Walking skeleton: a Spring Boot app with a health endpoint and a smoke test. Not production ready.
+Modular monolith core implemented with in-memory repositories and comprehensive JUnit 5 integration/unit test coverage (PostgreSQL, Kafka outbox relay, and HSM/KMS integrations remain planned for production readiness):
+
+- `tenancy`: tenant isolation (`X-Tenant-Id`), principal scoping, and role enforcement (`DRIVER`, `EMSP_SERVICE`, `DPO`, `ADMIN`).
+- `catalogue`: tenant-scoped roaming hubs and processing purposes (`/api/v1/catalogue/hubs`, `/api/v1/catalogue/purposes`).
+- `safeguards`: KVKK Art. 9 cross-border transfer safeguards (`/api/v1/safeguards`, `/api/v1/safeguards/{hubId}/revoke`).
+- `notices`: versioned consent notices aligned to catalogue purposes with canonical SHA-256 hash calculation and verification (`/api/v1/notices`, `/api/v1/notices/{noticeId}`).
+- `grants` & `receipts`: consent grant lifecycle, idempotent creation/revocation, and ECDSA P-256 (`ES256`) signed ISO/IEC TS 27560 receipts (`/api/v1/grants`, `/api/v1/grants/{grantId}/revoke`, `/api/v1/grants/{grantId}/receipt`).
+- `decision`: fail-closed Policy Decision Point (PDP) with TTL bounding and hash-chained decision audit records (`/api/v1/decisions/evaluate`, `/api/v1/decisions/audit`).
+- `rights`: KVKK Art. 11 data-subject rights requests (`ACCESS`, `RECTIFICATION`, `ERASURE`, `WITHDRAWAL`, `OBJECTION`) with automatic active grant revocation on `ERASURE`/`WITHDRAWAL` resolution (`/api/v1/rights/requests`, `/api/v1/rights/requests/{requestId}/resolve`).
+- `propagation`: roaming-hub revocation propagation queue with 15-minute SLA (`dueAt`), retry/dead-letter transitions, dispatch, and acknowledgement (`/api/v1/propagation/tasks`, `/api/v1/propagation/dispatch`, `/api/v1/propagation/tasks/{taskId}/ack`).
 
 ## License
 

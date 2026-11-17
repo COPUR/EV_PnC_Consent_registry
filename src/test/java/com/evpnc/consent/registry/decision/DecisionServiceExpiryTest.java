@@ -8,6 +8,10 @@ import com.evpnc.consent.registry.grants.CollectionMethod;
 import com.evpnc.consent.registry.grants.ConsentSource;
 import com.evpnc.consent.registry.grants.GrantService;
 import com.evpnc.consent.registry.grants.InMemoryGrantRepository;
+import com.evpnc.consent.registry.notices.InMemoryNoticeRepository;
+import com.evpnc.consent.registry.notices.NoticeService;
+import com.evpnc.consent.registry.propagation.InMemoryPropagationRepository;
+import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.InMemoryReceiptRepository;
 import com.evpnc.consent.registry.receipts.ReceiptService;
 import com.evpnc.consent.registry.receipts.ReceiptSigningService;
@@ -47,7 +51,8 @@ class DecisionServiceExpiryTest {
                 new InMemoryTenantRepository(),
                 new TenantProperties(),
                 clock);
-        CatalogueService catalogueService = new CatalogueService(new InMemoryCatalogueRepository(), clock);
+        InMemoryCatalogueRepository catalogueRepository = new InMemoryCatalogueRepository();
+        CatalogueService catalogueService = new CatalogueService(catalogueRepository, clock);
         safeguardService = new SafeguardService(
                 new InMemorySafeguardRepository(),
                 catalogueService,
@@ -56,11 +61,22 @@ class DecisionServiceExpiryTest {
                 new InMemoryReceiptRepository(),
                 new ReceiptSigningService(),
                 clock);
+        NoticeService noticeService = new NoticeService(
+                new InMemoryNoticeRepository(catalogueRepository),
+                catalogueService,
+                tenantScopeService,
+                clock);
+        PropagationService propagationService = new PropagationService(
+                new InMemoryPropagationRepository(),
+                tenantScopeService,
+                clock);
         grantService = new GrantService(
                 new InMemoryGrantRepository(),
                 catalogueService,
                 safeguardService,
                 receiptService,
+                noticeService,
+                propagationService,
                 tenantScopeService,
                 clock);
         decisionService = new DecisionService(
