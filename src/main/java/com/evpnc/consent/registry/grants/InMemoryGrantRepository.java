@@ -1,0 +1,116 @@
+package com.evpnc.consent.registry.grants;
+
+import com.evpnc.consent.registry.tenancy.TenantId;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
+import org.springframework.stereotype.Repository;
+
+/**
+ * Thread-safe in-memory {@link GrantRepository} enforcing strict tenant key partitioning.
+ */
+@Repository
+public class InMemoryGrantRepository implements GrantRepository {
+
+    private final AtomicLong sequenceGenerator = new AtomicLong();
+    private final ConcurrentMap<TenantGrantKey, StoredGrant> grants = new ConcurrentHashMap<>();
+    private final ConcurrentMap<TenantIdempotencyKey, IdempotencyEntry> idempotencyEntries =
+            new ConcurrentHashMap<>();
+    private final ConcurrentMap<TenantId, List<GrantRevokedEvent>> revocationEvents = new ConcurrentHashMap<>();
+
+    @Override
+    public ConsentGrant save(ConsentGrant grant) {
+        TenantGrantKey key = new TenantGrantKey(grant.tenantId(), grant.grantId());
+        grants.compute(key, (ignored, existing) -> {
+            long seq = existing != null ? existing.createdSequence() : sequenceGenerator.incrementAndGet();
+            return new StoredGrant(grant, seq);
+        });
+        return grant;
+    }
+
+    @Override
+    public Optional<ConsentGrant> findByTenantAndId(TenantId tenantId, UUID grantId) {
+        StoredGrant entry = grants.get(new TenantGrantKey(tenantId, grantId));
+        return entry == null ? Optional.empty() : Optional.of(entry.grant());
+    }
+
+    @Override
+    public List<ConsentGrant> findByTenant(TenantId tenantId) {
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
+    public List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId) {
+        String normalizedDriver = driverRef.trim();
+        String normalizedHub = hubId.trim().toLowerCase(Locale.ROOT);
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId)
+                        && entry.grant().driverRef().equals(normalizedDriver)
+                        && entry.grant().hubId().equals(normalizedHub))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
+    public List<ConsentGrant> findByTenantDriverHubPurpose(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            String purposeCode) {
+        String normalizedDriver = driverRef.trim();
+        String normalizedHub = hubId.trim().toLowerCase(Locale.ROOT);
+        String normalizedPurpose = purposeCode.trim().toUpperCase(Locale.ROOT);
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId)
+                        && entry.grant().driverRef().equals(normalizedDriver)
+                        && entry.grant().hubId().equals(normalizedHub)
+                        && entry.grant().purposeCode().equals(normalizedPurpose))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
+    public Optional<IdempotencyEntry> findIdempotencyEntry(TenantId tenantId, String scopedKey) {
+        return Optional.ofNullable(idempotencyEntries.get(new TenantIdempotencyKey(tenantId, scopedKey)));
+    }
+
+    @Override
+    public void saveIdempotencyEntry(TenantId tenantId, String scopedKey, IdempotencyEntry entry) {
+        idempotencyEntries.putIfAbsent(new TenantIdempotencyKey(tenantId, scopedKey), entry);
+    }
+
+    @Override
+    public GrantRevokedEvent saveRevocationEvent(GrantRevokedEvent event) {
+        revocationEvents
+                .computeIfAbsent(event.tenantId(), ignored -> new CopyOnWriteArrayList<>())
+                .add(event);
+        return event;
+    }
+
+    @Override
+    public List<GrantRevokedEvent> findRevocationEventsByTenant(TenantId tenantId) {
+        List<GrantRevokedEvent> events = revocationEvents.get(tenantId);
+        return events == null ? List.of() : List.copyOf(events);
+    }
+
+    private record TenantGrantKey(TenantId tenantId, UUID grantId) {
+    }
+
+    private record TenantIdempotencyKey(TenantId tenantId, String scopedKey) {
+    }
+
+    private record StoredGrant(ConsentGrant grant, long createdSequence) {
+    }
+}

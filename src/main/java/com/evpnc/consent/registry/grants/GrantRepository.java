@@ -1,0 +1,37 @@
+package com.evpnc.consent.registry.grants;
+
+import com.evpnc.consent.registry.tenancy.TenantId;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Port for storing and querying tenant-isolated consent grants and revocation events.
+ */
+public interface GrantRepository {
+
+    ConsentGrant save(ConsentGrant grant);
+
+    Optional<ConsentGrant> findByTenantAndId(TenantId tenantId, UUID grantId);
+
+    List<ConsentGrant> findByTenant(TenantId tenantId);
+
+    List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId);
+
+    List<ConsentGrant> findByTenantDriverHubPurpose(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            String purposeCode);
+
+    Optional<IdempotencyEntry> findIdempotencyEntry(TenantId tenantId, String scopedKey);
+
+    void saveIdempotencyEntry(TenantId tenantId, String scopedKey, IdempotencyEntry entry);
+
+    GrantRevokedEvent saveRevocationEvent(GrantRevokedEvent event);
+
+    List<GrantRevokedEvent> findRevocationEventsByTenant(TenantId tenantId);
+
+    record IdempotencyEntry(String fingerprint, UUID grantId) {
+    }
+}
