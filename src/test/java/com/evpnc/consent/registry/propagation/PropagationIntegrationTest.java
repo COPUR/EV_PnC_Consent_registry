@@ -1,0 +1,199 @@
+package com.evpnc.consent.registry.propagation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.evpnc.consent.registry.safeguards.SafeguardMechanism;
+import com.evpnc.consent.registry.safeguards.SafeguardStatus;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+class PropagationIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void revokingGrantEnqueuesPendingTaskWith15MinuteSlaAndSupportsDispatchAndAck() throws Exception {
+        String tenant = uniqueTenant("prop-flow");
+        registerActiveSafeguard(tenant, "hubject");
+        registerActiveSafeguard(tenant, "gireve");
+
+        String grantHubject = createAndRevokeGrant(tenant, "drv_prop_001", "hubject");
+        String grantGireve = createAndRevokeGrant(tenant, "drv_prop_002", "gireve");
+
+        MvcResult pendingRes = mockMvc.perform(get("/api/v1/propagation/tasks?status=PENDING")
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andReturn();
+
+        JsonNode pendingTasks = objectMapper.readTree(pendingRes.getResponse().getContentAsString());
+        JsonNode hubjectTask = findByField(pendingTasks, "grantId", grantHubject);
+        JsonNode gireveTask = findByField(pendingTasks, "grantId", grantGireve);
+        assertThat(hubjectTask).isNotNull();
+        assertThat(gireveTask).isNotNull();
+
+        Instant createdAt = Instant.parse(hubjectTask.get("createdAt").asString());
+        Instant dueAt = Instant.parse(hubjectTask.get("dueAt").asString());
+        assertThat(Duration.between(createdAt, dueAt)).isEqualTo(Duration.ofMinutes(15));
+        assertThat(hubjectTask.get("grantVersion").asInt()).isEqualTo(2);
+        assertThat(hubjectTask.get("attemptCount").asInt()).isZero();
+        assertThat(hubjectTask.get("slaBreached").asBoolean()).isFalse();
+
+        String hubjectTaskId = hubjectTask.get("taskId").asString();
+        mockMvc.perform(post("/api/v1/propagation/tasks/" + hubjectTaskId + "/ack")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ackReference\":\"hubject-webhook-001\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DELIVERED"))
+                .andExpect(jsonPath("$.hubAckReference").value("hubject-webhook-001"))
+                .andExpect(jsonPath("$.deliveredAt").isNotEmpty());
+
+        mockMvc.perform(post("/api/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(1))
+                .andExpect(jsonPath("$.deliveredCount").value(1))
+                .andExpect(jsonPath("$.tasks[0].grantId").value(grantGireve))
+                .andExpect(jsonPath("$.tasks[0].status").value("DELIVERED"))
+                .andExpect(jsonPath("$.tasks[0].attemptCount").value(1));
+
+        mockMvc.perform(post("/api/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(0));
+    }
+
+    @Test
+    void enforcesRoleAuthorizationAndMultiTenantIsolationForPropagation() throws Exception {
+        String tenantA = uniqueTenant("prop-iso-a");
+        String tenantB = uniqueTenant("prop-iso-b");
+        registerActiveSafeguard(tenantA, "hubject");
+        registerActiveSafeguard(tenantB, "hubject");
+
+        createAndRevokeGrant(tenantA, "drv_prop_a", "hubject");
+        createAndRevokeGrant(tenantB, "drv_prop_b", "hubject");
+
+        MvcResult tasksBRes = mockMvc.perform(get("/api/v1/propagation/tasks")
+                        .header("X-Tenant-Id", tenantB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andReturn();
+        String taskIdB = objectMapper.readTree(tasksBRes.getResponse().getContentAsString())
+                .get(0).get("taskId").asString();
+
+        mockMvc.perform(get("/api/v1/propagation/tasks")
+                        .header("X-Tenant-Id", tenantA)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_prop_a"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+
+        mockMvc.perform(post("/api/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenantA)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_prop_a"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+
+        mockMvc.perform(post("/api/v1/propagation/tasks/" + taskIdB + "/ack")
+                        .header("X-Tenant-Id", tenantA)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_prop_a"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+
+        mockMvc.perform(post("/api/v1/propagation/tasks/" + taskIdB + "/ack")
+                        .header("X-Tenant-Id", tenantA))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("PROPAGATION_TASK_NOT_FOUND"));
+
+        mockMvc.perform(post("/api/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenantA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(1));
+
+        mockMvc.perform(get("/api/v1/propagation/tasks?status=PENDING")
+                        .header("X-Tenant-Id", tenantB))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].taskId").value(taskIdB));
+    }
+
+    private String createAndRevokeGrant(String tenant, String driverRef, String hubId) throws Exception {
+        MvcResult createRes = mockMvc.perform(post("/api/v1/grants")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", driverRef,
+                                "hubId", hubId,
+                                "purposeCode", "ROAMING_TOKEN_SYNC"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String grantId = objectMapper.readTree(createRes.getResponse().getContentAsString())
+                .get("grantId").asString();
+
+        mockMvc.perform(post("/api/v1/grants/" + grantId + "/revoke")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
+                .andExpect(status().isOk());
+        return grantId;
+    }
+
+    private void registerActiveSafeguard(String tenant, String hubId) throws Exception {
+        Instant now = Instant.now();
+        String payload = objectMapper.writeValueAsString(Map.of(
+                "hubId", hubId,
+                "mechanism", SafeguardMechanism.KVKK_STANDARD_CONTRACT.name(),
+                "contractReference", "SCC-PROP-" + hubId,
+                "status", SafeguardStatus.ACTIVE.name(),
+                "signedAt", now.minusSeconds(3600).toString(),
+                "kvkkNotifiedAt", now.minusSeconds(1800).toString(),
+                "effectiveFrom", now.minusSeconds(3600).toString(),
+                "expiresAt", now.plusSeconds(86400).toString()));
+
+        mockMvc.perform(post("/api/v1/safeguards")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isCreated());
+    }
+
+    private static JsonNode findByField(JsonNode array, String field, String value) {
+        for (JsonNode item : array) {
+            if (value.equals(item.get(field).asString())) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    private static String uniqueTenant(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+}

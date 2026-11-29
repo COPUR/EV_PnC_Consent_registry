@@ -1,0 +1,497 @@
+package com.evpnc.consent.registry.grants;
+
+import com.evpnc.consent.registry.catalogue.CatalogueService;
+import com.evpnc.consent.registry.catalogue.ConsentPurpose;
+import com.evpnc.consent.registry.catalogue.RoamingHub;
+import com.evpnc.consent.registry.notices.ConsentNotice;
+import com.evpnc.consent.registry.notices.NoticeService;
+import com.evpnc.consent.registry.propagation.PropagationService;
+import com.evpnc.consent.registry.receipts.ConsentReceipt;
+import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
+import com.evpnc.consent.registry.receipts.ReceiptService;
+import com.evpnc.consent.registry.receipts.ReceiptStatus;
+import com.evpnc.consent.registry.safeguards.SafeguardRecord;
+import com.evpnc.consent.registry.safeguards.SafeguardService;
+import com.evpnc.consent.registry.shared.DomainException;
+import com.evpnc.consent.registry.shared.ErrorKind;
+import com.evpnc.consent.registry.tenancy.PrincipalContext;
+import com.evpnc.consent.registry.tenancy.PrincipalRole;
+import com.evpnc.consent.registry.tenancy.TenantId;
+import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import org.springframework.stereotype.Service;
+
+/**
+ * Manages roaming consent grant lifecycle, safeguard binding, and immediate revocation (RC-REV-001).
+ */
+@Service
+public class GrantService {
+
+    private final GrantRepository grantRepository;
+    private final CatalogueService catalogueService;
+    private final SafeguardService safeguardService;
+    private final ReceiptService receiptService;
+    private final NoticeService noticeService;
+    private final PropagationService propagationService;
+    private final TenantScopeService tenantScopeService;
+    private final Clock clock;
+    private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
+
+    public GrantService(
+            GrantRepository grantRepository,
+            CatalogueService catalogueService,
+            SafeguardService safeguardService,
+            ReceiptService receiptService,
+            NoticeService noticeService,
+            PropagationService propagationService,
+            TenantScopeService tenantScopeService,
+            Clock clock) {
+        this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository must not be null");
+        this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
+        this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService must not be null");
+        this.receiptService = Objects.requireNonNull(receiptService, "receiptService must not be null");
+        this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null");
+        this.propagationService = Objects.requireNonNull(
+                propagationService,
+                "propagationService must not be null");
+        this.tenantScopeService = Objects.requireNonNull(
+                tenantScopeService,
+                "tenantScopeService must not be null");
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    }
+
+    public CreateGrantResult createGrant(CreateGrantCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
+        tenantScopeService.assertPrincipalCanActForDriver(command.principal(), command.driverRef());
+
+        String normalizedKey = normalizeIdempotencyKey(command.idempotencyKey());
+        String fingerprint = buildCreateFingerprint(command);
+        if (normalizedKey != null) {
+            Optional<GrantRepository.IdempotencyEntry> existingEntry =
+                    grantRepository.findIdempotencyEntry(command.tenantId(), "CREATE:" + normalizedKey);
+            if (existingEntry.isPresent()) {
+                GrantRepository.IdempotencyEntry entry = existingEntry.get();
+                if (!entry.fingerprint().equals(fingerprint)) {
+                    throw new DomainException(
+                            ErrorKind.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT",
+                            "Idempotency-Key already used with a different grant payload");
+                }
+                ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
+                return new CreateGrantResult(existing, false);
+            }
+        }
+
+        Instant now = clock.instant();
+        if (command.expiresAt() != null && !command.expiresAt().isAfter(now)) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "GRANT_EXPIRY_INVALID",
+                    "expiresAt must be in the future");
+        }
+
+        String language = (command.language() == null || command.language().isBlank())
+                ? "tr"
+                : command.language().trim().toLowerCase(Locale.ROOT);
+        RoamingHub hub = catalogueService.requireActiveHub(command.tenantId(), command.hubId());
+        ConsentPurpose purpose = catalogueService.requireActivePurpose(command.tenantId(), command.purposeCode());
+        Optional<ConsentNotice> activeNotice = noticeService.findActiveNotice(
+                command.tenantId(),
+                purpose.purposeCode(),
+                language);
+        String pinnedNoticeVersion = activeNotice.map(ConsentNotice::noticeVersion)
+                .orElse(purpose.noticeVersion());
+        String pinnedNoticeHash = activeNotice.map(ConsentNotice::contentHash)
+                .orElse(purpose.noticeContentHash());
+        validatePinnedNotice(
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
+                command.noticeVersion(),
+                command.noticeContentHash());
+        Set<String> resolvedCategories = catalogueService.resolveAndValidateDataCategories(
+                purpose,
+                command.dataCategories());
+
+        SafeguardService.SafeguardAssessment safeguardAssessment =
+                safeguardService.evaluateHubSafeguard(command.tenantId(), hub, now);
+        if (!safeguardAssessment.isValid()) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    safeguardAssessment.failureCode(),
+                    safeguardAssessment.failureDetail());
+        }
+        SafeguardRecord safeguard = safeguardAssessment.safeguard();
+
+        UUID grantId = UUID.randomUUID();
+        ConsentSource source = command.source() != null ? command.source() : ConsentSource.MOBILE_APP;
+        CollectionMethod method = command.collectionMethod() != null
+                ? command.collectionMethod()
+                : CollectionMethod.EXPLICIT_OPT_IN;
+
+        ConsentReceipt receipt = receiptService.issueReceipt(new ReceiptIssueCommand(
+                grantId,
+                command.tenantId(),
+                1,
+                ReceiptStatus.ACTIVE,
+                command.driverRef().trim(),
+                source.name(),
+                method.name(),
+                language,
+                hub.hubId(),
+                hub.displayName(),
+                hub.jurisdictionCountry(),
+                purpose.purposeCode(),
+                purpose.title(),
+                purpose.description(),
+                purpose.defaultLegalBasis(),
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
+                resolvedCategories,
+                safeguard.safeguardId(),
+                safeguard.mechanism().name(),
+                safeguard.contractReference(),
+                safeguard.kvkkNotifiedAt(),
+                now,
+                command.expiresAt(),
+                null));
+
+        ConsentGrant grant = new ConsentGrant(
+                grantId,
+                command.tenantId(),
+                1,
+                command.driverRef().trim(),
+                hub.hubId(),
+                purpose.purposeCode(),
+                resolvedCategories,
+                GrantStatus.ACTIVE,
+                purpose.defaultLegalBasis(),
+                pinnedNoticeVersion,
+                pinnedNoticeHash,
+                safeguard.safeguardId(),
+                safeguard.mechanism(),
+                source,
+                method,
+                language,
+                receipt.receiptId(),
+                now,
+                command.expiresAt(),
+                null,
+                null,
+                null,
+                null,
+                now);
+
+        grantRepository.save(grant);
+        if (normalizedKey != null) {
+            grantRepository.saveIdempotencyEntry(
+                    command.tenantId(),
+                    "CREATE:" + normalizedKey,
+                    new GrantRepository.IdempotencyEntry(fingerprint, grant.grantId()));
+        }
+        return new CreateGrantResult(grant, true);
+    }
+
+    public ConsentGrant revokeGrant(RevokeGrantCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        Objects.requireNonNull(command.grantId(), "grantId must not be null");
+        tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
+
+        RevocationReasonCode reasonCode = command.reasonCode() != null
+                ? command.reasonCode()
+                : RevocationReasonCode.USER_WITHDREW_CONSENT;
+        String initiatedBy = (command.initiatedBy() == null || command.initiatedBy().isBlank())
+                ? defaultInitiatedBy(command.principal().role())
+                : command.initiatedBy().trim();
+        String reasonDetail = command.reasonDetail() != null ? command.reasonDetail().trim() : null;
+        String normalizedKey = normalizeIdempotencyKey(command.idempotencyKey());
+        String fingerprint = command.grantId() + "|" + reasonCode.name() + "|"
+                + (reasonDetail == null ? "" : reasonDetail);
+
+        if (normalizedKey != null) {
+            Optional<GrantRepository.IdempotencyEntry> existingEntry =
+                    grantRepository.findIdempotencyEntry(command.tenantId(), "REVOKE:" + normalizedKey);
+            if (existingEntry.isPresent()) {
+                GrantRepository.IdempotencyEntry entry = existingEntry.get();
+                if (!entry.fingerprint().equals(fingerprint)) {
+                    throw new DomainException(
+                            ErrorKind.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT",
+                            "Idempotency-Key already used with a different revocation request");
+                }
+                ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
+                tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+                return existing;
+            }
+        }
+
+        Object lock = grantLocks.computeIfAbsent(command.grantId(), ignored -> new Object());
+        synchronized (lock) {
+            ConsentGrant existing = requireByTenantAndId(command.tenantId(), command.grantId());
+            tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+
+            if (existing.status() == GrantStatus.REVOKED) {
+                if (normalizedKey != null) {
+                    grantRepository.saveIdempotencyEntry(
+                            command.tenantId(),
+                            "REVOKE:" + normalizedKey,
+                            new GrantRepository.IdempotencyEntry(fingerprint, existing.grantId()));
+                }
+                return existing;
+            }
+
+            Instant revokedAt = clock.instant();
+            RoamingHub hub = catalogueService.findHub(command.tenantId(), existing.hubId())
+                    .orElse(new RoamingHub(
+                            command.tenantId(),
+                            existing.hubId(),
+                            existing.hubId(),
+                            "TR",
+                            true,
+                            revokedAt));
+            ConsentPurpose purpose = catalogueService.findPurpose(command.tenantId(), existing.purposeCode())
+                    .orElse(new ConsentPurpose(
+                            command.tenantId(),
+                            existing.purposeCode(),
+                            existing.purposeCode(),
+                            "",
+                            existing.dataCategories(),
+                            existing.legalBasis(),
+                            existing.noticeVersion(),
+                            existing.noticeContentHash(),
+                            true,
+                            revokedAt));
+            Optional<SafeguardRecord> maybeSafeguard =
+                    safeguardService.findForHub(command.tenantId(), existing.hubId());
+
+            int nextVersion = existing.version() + 1;
+            ConsentReceipt revocationReceipt = receiptService.issueReceipt(new ReceiptIssueCommand(
+                    existing.grantId(),
+                    existing.tenantId(),
+                    nextVersion,
+                    ReceiptStatus.REVOKED,
+                    existing.driverRef(),
+                    existing.source().name(),
+                    existing.collectionMethod().name(),
+                    existing.language(),
+                    hub.hubId(),
+                    hub.displayName(),
+                    hub.jurisdictionCountry(),
+                    purpose.purposeCode(),
+                    purpose.title(),
+                    purpose.description(),
+                    existing.legalBasis(),
+                    existing.noticeVersion(),
+                    existing.noticeContentHash(),
+                    existing.dataCategories(),
+                    existing.safeguardId(),
+                    existing.safeguardMechanism().name(),
+                    maybeSafeguard.map(SafeguardRecord::contractReference).orElse("UNKNOWN"),
+                    maybeSafeguard.map(SafeguardRecord::kvkkNotifiedAt).orElse(null),
+                    existing.grantedAt(),
+                    existing.expiresAt(),
+                    revokedAt));
+
+            ConsentGrant revoked = existing.revoke(
+                    revokedAt,
+                    reasonCode,
+                    reasonDetail,
+                    initiatedBy,
+                    revocationReceipt.receiptId());
+            grantRepository.save(revoked);
+            GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
+                    revoked,
+                    initiatedBy,
+                    command.correlationId()));
+            propagationService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                    revoked.tenantId(),
+                    revoked.grantId(),
+                    revokedEvent.eventId(),
+                    revoked.version(),
+                    revoked.driverRef(),
+                    revoked.hubId(),
+                    revoked.purposeCode(),
+                    revoked.revocationReason().name(),
+                    revokedAt,
+                    command.correlationId()));
+            if (normalizedKey != null) {
+                grantRepository.saveIdempotencyEntry(
+                        command.tenantId(),
+                        "REVOKE:" + normalizedKey,
+                        new GrantRepository.IdempotencyEntry(fingerprint, revoked.grantId()));
+            }
+            return revoked;
+        }
+    }
+
+    public ConsentGrant getGrant(TenantId tenantId, PrincipalContext principal, UUID grantId) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        ConsentGrant grant = requireByTenantAndId(tenantId, grantId);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, grant.driverRef());
+        return grant;
+    }
+
+    public List<ConsentGrant> listGrants(
+            TenantId tenantId,
+            PrincipalContext principal,
+            String driverRef,
+            String hubId) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        String effectiveDriverRef = driverRef;
+        if (principal.role() == PrincipalRole.DRIVER) {
+            if (driverRef != null && !driverRef.isBlank()
+                    && !principal.principalId().equals(driverRef.trim())) {
+                throw new DomainException(
+                        ErrorKind.FORBIDDEN,
+                        "PRINCIPAL_DRIVER_MISMATCH",
+                        "Driver principal may only query its own consent grants");
+            }
+            effectiveDriverRef = principal.principalId();
+        }
+        String normalizedDriver = (effectiveDriverRef == null || effectiveDriverRef.isBlank())
+                ? null
+                : effectiveDriverRef.trim();
+        String normalizedHub = (hubId == null || hubId.isBlank())
+                ? null
+                : hubId.trim().toLowerCase(Locale.ROOT);
+        return grantRepository.findByTenant(tenantId).stream()
+                .filter(grant -> normalizedDriver == null || grant.driverRef().equals(normalizedDriver))
+                .filter(grant -> normalizedHub == null || grant.hubId().equals(normalizedHub))
+                .toList();
+    }
+
+    public Optional<ConsentGrant> findLatestGrantForEvaluation(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            String purposeCode) {
+        List<ConsentGrant> matches = grantRepository.findByTenantDriverHubPurpose(
+                tenantId,
+                driverRef,
+                hubId,
+                purposeCode);
+        return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
+    }
+
+    public boolean hasActiveGrantForOtherPurpose(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            String excludedPurposeCode,
+            Instant at) {
+        String normalizedExcluded = excludedPurposeCode.trim().toUpperCase(Locale.ROOT);
+        return grantRepository.findByTenantDriverAndHub(tenantId, driverRef, hubId).stream()
+                .filter(grant -> !grant.purposeCode().equals(normalizedExcluded))
+                .anyMatch(grant -> grant.effectiveStatusAt(at) == GrantStatus.ACTIVE);
+    }
+
+    public List<GrantRevokedEvent> listRevocationEvents(TenantId tenantId) {
+        return grantRepository.findRevocationEventsByTenant(tenantId);
+    }
+
+    private ConsentGrant requireByTenantAndId(TenantId tenantId, UUID grantId) {
+        return grantRepository.findByTenantAndId(tenantId, grantId)
+                .orElseThrow(() -> new DomainException(
+                        ErrorKind.NOT_FOUND,
+                        "GRANT_NOT_FOUND",
+                        "Consent grant not found in tenant scope: " + grantId));
+    }
+
+    private static void validatePinnedNotice(
+            String expectedVersion,
+            String expectedHash,
+            String requestedNoticeVersion,
+            String requestedNoticeHash) {
+        if (requestedNoticeVersion != null && !requestedNoticeVersion.isBlank()
+                && !expectedVersion.equals(requestedNoticeVersion.trim())) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "NOTICE_VERSION_MISMATCH",
+                    "Requested noticeVersion does not match active catalogue version " + expectedVersion);
+        }
+        if (requestedNoticeHash != null && !requestedNoticeHash.isBlank()
+                && !expectedHash.equalsIgnoreCase(requestedNoticeHash.trim())) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "NOTICE_HASH_MISMATCH",
+                    "Requested noticeContentHash does not match pinned catalogue notice hash");
+        }
+    }
+
+    private static String normalizeIdempotencyKey(String rawKey) {
+        if (rawKey == null || rawKey.isBlank()) {
+            return null;
+        }
+        return rawKey.trim();
+    }
+
+    private static String buildCreateFingerprint(CreateGrantCommand command) {
+        String driver = command.driverRef() == null ? "" : command.driverRef().trim();
+        String hub = command.hubId() == null ? "" : command.hubId().trim().toLowerCase(Locale.ROOT);
+        String purpose = command.purposeCode() == null
+                ? ""
+                : command.purposeCode().trim().toUpperCase(Locale.ROOT);
+        String categories = command.dataCategories() == null
+                ? ""
+                : String.join(",", new TreeSet<>(command.dataCategories()));
+        String expiry = command.expiresAt() == null ? "" : command.expiresAt().toString();
+        String noticeVer = command.noticeVersion() == null ? "" : command.noticeVersion().trim();
+        String noticeHash = command.noticeContentHash() == null ? "" : command.noticeContentHash().trim();
+        return String.join("|", driver, hub, purpose, categories, expiry, noticeVer, noticeHash);
+    }
+
+    private static String defaultInitiatedBy(PrincipalRole role) {
+        switch (role) {
+            case DRIVER:
+                return "DATA_SUBJECT";
+            case DPO:
+                return "DPO";
+            case ADMIN:
+                return "SYSTEM";
+            case EMSP_SERVICE:
+                return "EMSP_SERVICE";
+            default:
+                return "SYSTEM";
+        }
+    }
+
+    public record CreateGrantCommand(
+            TenantId tenantId,
+            PrincipalContext principal,
+            String driverRef,
+            String hubId,
+            String purposeCode,
+            Set<String> dataCategories,
+            ConsentSource source,
+            CollectionMethod collectionMethod,
+            String language,
+            String noticeVersion,
+            String noticeContentHash,
+            Instant expiresAt,
+            String idempotencyKey) {
+    }
+
+    public record CreateGrantResult(ConsentGrant grant, boolean created) {
+    }
+
+    public record RevokeGrantCommand(
+            TenantId tenantId,
+            PrincipalContext principal,
+            UUID grantId,
+            RevocationReasonCode reasonCode,
+            String initiatedBy,
+            String reasonDetail,
+            String idempotencyKey,
+            String correlationId) {
+    }
+}

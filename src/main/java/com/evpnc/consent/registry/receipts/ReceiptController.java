@@ -1,0 +1,72 @@
+package com.evpnc.consent.registry.receipts;
+
+import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
+import com.evpnc.consent.registry.tenancy.TenantRequestScope;
+import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Tenant-isolated REST endpoints for retrieving signed consent receipts (RC-REC-001).
+ */
+@RestController
+@RequestMapping("/api/v1/grants")
+public class ReceiptController {
+
+    private final ReceiptService receiptService;
+    private final TenantRequestResolver tenantRequestResolver;
+    private final TenantScopeService tenantScopeService;
+
+    public ReceiptController(
+            ReceiptService receiptService,
+            TenantRequestResolver tenantRequestResolver,
+            TenantScopeService tenantScopeService) {
+        this.receiptService = Objects.requireNonNull(receiptService, "receiptService must not be null");
+        this.tenantRequestResolver = Objects.requireNonNull(
+                tenantRequestResolver,
+                "tenantRequestResolver must not be null");
+        this.tenantScopeService = Objects.requireNonNull(
+                tenantScopeService,
+                "tenantScopeService must not be null");
+    }
+
+    @GetMapping("/{grantId}/receipt")
+    public ResponseEntity<ConsentReceipt> getLatestReceipt(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable UUID grantId) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        ConsentReceipt receipt = receiptService.requireLatestForGrant(scope.tenantId(), grantId);
+        tenantScopeService.assertPrincipalCanActForDriver(
+                scope.principal(),
+                receipt.piiPrincipal().driverRef());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore().cachePrivate())
+                .eTag("\"v" + receipt.version() + "\"")
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(receipt);
+    }
+
+    @GetMapping("/{grantId}/receipts")
+    public ResponseEntity<List<ConsentReceipt>> listReceipts(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable UUID grantId) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        List<ConsentReceipt> receipts = receiptService.listForGrant(scope.tenantId(), grantId);
+        tenantScopeService.assertPrincipalCanActForDriver(
+                scope.principal(),
+                receipts.get(0).piiPrincipal().driverRef());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore().cachePrivate())
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(receipts);
+    }
+}
