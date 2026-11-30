@@ -17,7 +17,7 @@ RC-CAT-*, RC-GRANT-*, RC-REC-*, RC-REV-*, RC-RIGHTS-*, RC-LEGAL-*, RC-TEN-* (see
 
 ## Tech stack
 
-Java 26, Spring Boot 4.1.2, Gradle; PostgreSQL and Kafka outbox relay to come (zero Kotlin per `ADR-0012 rev 0.4`)
+Java 26 (`JavaLanguageVersion.of(26)`), Spring Boot `4.1.2`, Gradle `9.8.2`, Checkstyle (`maxWarnings = 0`), zero Kotlin (`ADR-0012 rev 0.4`); PostgreSQL and Kafka outbox relay planned for Wave 2.
 
 ## Infrastructure (BOM)
 
@@ -58,4 +58,4 @@ Modular monolith core implemented with in-memory repositories and comprehensive 
 
 ## License
 
-Apache-2.0 (proposed)
+Apache-2.0
