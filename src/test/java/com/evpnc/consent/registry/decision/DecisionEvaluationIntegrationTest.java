@@ -146,7 +146,7 @@ class DecisionEvaluationIntegrationTest {
         JsonNode records = objectMapper.readTree(auditRes.getResponse().getContentAsString());
         assertThat(records.get(0).get("sequenceNumber").asLong()).isEqualTo(1L);
         assertThat(records.get(0).get("prevHash").asString())
-                .isEqualTo(InMemoryDecisionAuditRepository.GENESIS_PREV_HASH);
+                .isEqualTo(DecisionAuditRepository.GENESIS_PREV_HASH);
         assertThat(records.get(0).get("outcome").asString()).isEqualTo("PERMIT");
 
         for (int i = 1; i < records.size(); i++) {

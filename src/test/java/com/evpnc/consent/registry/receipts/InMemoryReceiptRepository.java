@@ -9,12 +9,10 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link ReceiptRepository} keeping immutable receipt history per tenant and grant.
+ * Thread-safe in-memory {@link ReceiptRepository} test double keeping immutable receipt history.
  */
-@Repository
 public class InMemoryReceiptRepository implements ReceiptRepository {
 
     private final ConcurrentMap<TenantGrantKey, List<ConsentReceipt>> receiptsByGrant = new ConcurrentHashMap<>();

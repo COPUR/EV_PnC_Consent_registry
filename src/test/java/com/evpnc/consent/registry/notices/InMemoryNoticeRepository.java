@@ -17,14 +17,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link NoticeRepository} seeded with default notices aligned to
+ * Thread-safe in-memory {@link NoticeRepository} test double seeded with default notices aligned to
  * canonical catalogue purposes and isolated per tenant.
  */
-@Repository
 public class InMemoryNoticeRepository implements NoticeRepository {
 
     private static final TenantId CANONICAL_SCOPE = TenantId.of("canonical-v1");
@@ -40,7 +37,6 @@ public class InMemoryNoticeRepository implements NoticeRepository {
         this(new InMemoryCatalogueRepository());
     }
 
-    @Autowired
     public InMemoryNoticeRepository(CatalogueRepository catalogueRepository) {
         Objects.requireNonNull(catalogueRepository, "catalogueRepository must not be null");
         this.canonicalNotices = buildCanonicalNotices(catalogueRepository);

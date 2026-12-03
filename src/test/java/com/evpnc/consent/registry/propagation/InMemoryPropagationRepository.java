@@ -9,12 +9,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link PropagationRepository} enforcing strict tenant key partitioning.
+ * Thread-safe in-memory {@link PropagationRepository} test double enforcing strict tenant key partitioning.
  */
-@Repository
 public class InMemoryPropagationRepository implements PropagationRepository {
 
     private final AtomicLong sequenceGenerator = new AtomicLong();
