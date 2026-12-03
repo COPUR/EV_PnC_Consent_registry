@@ -14,7 +14,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class TenantSchemaManager {
 
-    private static final String TENANT_MIGRATION_LOCATION = "classpath:db/migration/tenant";
+    private static final String TENANT_MIGRATION_LOCATION = "classpath:db/tenant-migration";
 
     private final DataSource dataSource;
     private final ConcurrentMap<String, Boolean> migratedSchemas = new ConcurrentHashMap<>();

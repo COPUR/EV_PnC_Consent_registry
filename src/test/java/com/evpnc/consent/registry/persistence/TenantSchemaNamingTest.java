@@ -41,4 +41,10 @@ class TenantSchemaNamingTest {
         assertThatThrownBy(() -> TenantSchemaNaming.validateSchemaName("Tenant_Upper"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void sanitizesTrailingPunctuationAndKeepsValidPostgresIdentifier() {
+        String schema = TenantSchemaNaming.schemaForTenant(TenantId.of("a---.b_c"));
+        assertThat(schema).matches("^tenant_a_b_c_[a-f0-9]{12}$");
+    }
 }

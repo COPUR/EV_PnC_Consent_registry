@@ -60,16 +60,15 @@ public class TenantSchemaExecutor {
             String previous = activeSchema.get();
             applySchema(schemaName);
             activeSchema.set(schemaName);
-            boolean failed = false;
+            boolean succeeded = false;
             try {
-                return action.get();
-            } catch (RuntimeException ex) {
-                failed = true;
-                throw ex;
+                T result = action.get();
+                succeeded = true;
+                return result;
             } finally {
                 if (previous != null) {
                     activeSchema.set(previous);
-                    if (!failed || !postgresDatabase) {
+                    if (succeeded || !postgresDatabase) {
                         applySchema(previous);
                     }
                 } else {
@@ -82,13 +81,20 @@ public class TenantSchemaExecutor {
         });
     }
 
-    private void applySchema(String schemaName) {
+    boolean isPostgresDatabase() {
+        return postgresDatabase;
+    }
+
+    String schemaSwitchSql(String schemaName) {
         TenantSchemaNaming.validateSchemaName(schemaName);
         if (postgresDatabase) {
-            jdbcTemplate.execute("SET LOCAL search_path TO " + schemaName);
-        } else {
-            jdbcTemplate.execute("SET SCHEMA " + schemaName);
+            return "SET LOCAL search_path TO " + schemaName;
         }
+        return "SET SCHEMA " + schemaName;
+    }
+
+    private void applySchema(String schemaName) {
+        jdbcTemplate.execute(schemaSwitchSql(schemaName));
     }
 
     private static boolean detectPostgres(DataSource dataSource) {
