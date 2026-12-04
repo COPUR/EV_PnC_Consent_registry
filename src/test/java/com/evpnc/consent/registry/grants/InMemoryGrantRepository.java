@@ -10,12 +10,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link GrantRepository} enforcing strict tenant key partitioning.
+ * Thread-safe in-memory {@link GrantRepository} test double enforcing strict tenant key partitioning.
  */
-@Repository
 public class InMemoryGrantRepository implements GrantRepository {
 
     private final AtomicLong sequenceGenerator = new AtomicLong();
