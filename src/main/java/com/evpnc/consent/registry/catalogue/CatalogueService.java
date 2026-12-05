@@ -4,7 +4,11 @@ import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Clock;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -117,16 +121,30 @@ public class CatalogueService {
         if (requestedCategories == null || requestedCategories.isEmpty()) {
             return purpose.dataCategories();
         }
+        Map<String, String> allowedByUpper = new LinkedHashMap<>();
+        for (String allowed : purpose.dataCategories()) {
+            allowedByUpper.put(allowed.trim().toUpperCase(Locale.ROOT), allowed);
+        }
+        Set<String> resolved = new LinkedHashSet<>();
         for (String category : requestedCategories) {
-            if (category == null || category.isBlank() || !purpose.dataCategories().contains(category)) {
+            if (category == null || category.isBlank()) {
                 throw new DomainException(
                         ErrorKind.BAD_REQUEST,
                         "DATA_CATEGORY_NOT_ALLOWED",
                         "Data category '" + category
                                 + "' is not defined for purpose " + purpose.purposeCode());
             }
+            String matched = allowedByUpper.get(category.trim().toUpperCase(Locale.ROOT));
+            if (matched == null) {
+                throw new DomainException(
+                        ErrorKind.BAD_REQUEST,
+                        "DATA_CATEGORY_NOT_ALLOWED",
+                        "Data category '" + category
+                                + "' is not defined for purpose " + purpose.purposeCode());
+            }
+            resolved.add(matched);
         }
-        return Set.copyOf(requestedCategories);
+        return Set.copyOf(resolved);
     }
 
     public List<RoamingHub> listHubs(TenantId tenantId) {

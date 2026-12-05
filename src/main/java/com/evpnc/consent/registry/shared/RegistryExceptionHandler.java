@@ -178,6 +178,8 @@ public class RegistryExceptionHandler {
                 return HttpStatus.NOT_FOUND;
             case CONFLICT:
                 return HttpStatus.CONFLICT;
+            case INTERNAL:
+                return HttpStatus.INTERNAL_SERVER_ERROR;
             default:
                 return HttpStatus.INTERNAL_SERVER_ERROR;
         }

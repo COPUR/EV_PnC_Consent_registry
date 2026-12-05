@@ -29,6 +29,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -45,6 +46,7 @@ public class GrantService {
     private final PropagationService propagationService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
+    private final DecisionProjectionPublisher projectionPublisher;
     private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
 
     public GrantService(
@@ -56,6 +58,22 @@ public class GrantService {
             PropagationService propagationService,
             TenantScopeService tenantScopeService,
             Clock clock) {
+        this(grantRepository, catalogueService, safeguardService, receiptService,
+                noticeService, propagationService, tenantScopeService, clock,
+                Optional.empty());
+    }
+
+    @Autowired
+    public GrantService(
+            GrantRepository grantRepository,
+            CatalogueService catalogueService,
+            SafeguardService safeguardService,
+            ReceiptService receiptService,
+            NoticeService noticeService,
+            PropagationService propagationService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher) {
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository must not be null");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
         this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService must not be null");
@@ -68,6 +86,7 @@ public class GrantService {
                 tenantScopeService,
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.projectionPublisher = projectionPublisher.orElse(DecisionProjectionPublisher.NO_OP);
     }
 
     public CreateGrantResult createGrant(CreateGrantCommand command) {
@@ -192,6 +211,7 @@ public class GrantService {
                 null,
                 now);
 
+        projectionPublisher.publishGrantActive(grant, safeguard);
         grantRepository.save(grant);
         if (normalizedKey != null) {
             grantRepository.saveIdempotencyEntry(
@@ -308,6 +328,7 @@ public class GrantService {
                     reasonDetail,
                     initiatedBy,
                     revocationReceipt.receiptId());
+            projectionPublisher.publishGrantRevoked(revoked);
             grantRepository.save(revoked);
             GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
                     revoked,

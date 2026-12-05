@@ -14,6 +14,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.SerializationFeature;
@@ -29,20 +30,30 @@ public class ReceiptSigningService {
     private static final String TYP = "consent-receipt+jws";
     private static final String CANONICALIZATION = "RFC8785_JCS";
     private static final String DEFAULT_KEY_ID = "registry-es256-v1";
-    private static final String JWKS_URI = "https://keys.evpnc.example/.well-known/jwks.json";
+    private static final String DEFAULT_JWKS_URI = "http://localhost:18100/jwks.json";
 
     private final KeyPair keyPair;
     private final String keyId;
+    private final String jwksUri;
     private final JsonMapper canonicalMapper;
 
-    @Autowired
     public ReceiptSigningService() {
-        this(generateEcKeyPair(), DEFAULT_KEY_ID);
+        this(generateEcKeyPair(), DEFAULT_KEY_ID, DEFAULT_JWKS_URI);
+    }
+
+    @Autowired
+    public ReceiptSigningService(@Value("${registry.auth.jwks-uri:}") String jwksUri) {
+        this(generateEcKeyPair(), DEFAULT_KEY_ID, jwksUri);
     }
 
     public ReceiptSigningService(KeyPair keyPair, String keyId) {
+        this(keyPair, keyId, DEFAULT_JWKS_URI);
+    }
+
+    public ReceiptSigningService(KeyPair keyPair, String keyId, String jwksUri) {
         this.keyPair = Objects.requireNonNull(keyPair, "keyPair must not be null");
         this.keyId = Objects.requireNonNull(keyId, "keyId must not be null");
+        this.jwksUri = (jwksUri == null || jwksUri.isBlank()) ? DEFAULT_JWKS_URI : jwksUri.trim();
         this.canonicalMapper = JsonMapper.builder()
                 .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
                 .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
@@ -70,7 +81,7 @@ public class ReceiptSigningService {
                 payloadDigest,
                 protectedHeader,
                 signature,
-                JWKS_URI,
+                jwksUri,
                 signedAt);
 
         return new ConsentReceipt(

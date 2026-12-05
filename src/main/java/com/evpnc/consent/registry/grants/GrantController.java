@@ -21,12 +21,13 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 /**
  * Tenant-isolated REST API for creating, querying, and revoking consent grants (RC-REV-001).
  */
 @RestController
-@RequestMapping("/api/v1/grants")
+@RequestMapping({"/api/v1/grants", "/v1/grants"})
 public class GrantController {
 
     private static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
@@ -69,8 +70,12 @@ public class GrantController {
                         idempotencyKey));
         ConsentGrant grant = result.grant();
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
+        URI location = ServletUriComponentsBuilder.fromCurrentRequest()
+                .path("/{id}")
+                .buildAndExpand(grant.grantId())
+                .toUri();
         return ResponseEntity.status(status)
-                .location(URI.create("/api/v1/grants/" + grant.grantId()))
+                .location(location)
                 .eTag("\"v" + grant.version() + "\"")
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(GrantResponse.from(grant, clock.instant()));
