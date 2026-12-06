@@ -114,6 +114,15 @@ class BearerJwtAuthFilterTest {
         mismatch.addHeader("X-Tenant-Id", "tr-other");
         assertStatus(filter, mismatch, 403);
 
+        Instant now = fixedClock.instant();
+        String missingTenantToken = sign(rsaKey, new JWTClaimsSet.Builder()
+                .subject("operator").issuer(ISSUER).audience(AUDIENCE)
+                .issueTime(Date.from(now)).notBeforeTime(Date.from(now.minusSeconds(10)))
+                .expirationTime(Date.from(now.plusSeconds(600))).build());
+        MockHttpServletRequest missingTenantReq = req("Bearer " + missingTenantToken);
+        missingTenantReq.addHeader("X-Tenant-Id", "tr-evpnc-emsp-01");
+        assertStatus(filter, missingTenantReq, 403);
+
         for (int i = 0; i < 2; i++) {
             MockHttpServletRequest ok = req("Bearer " + valid);
             ok.addHeader("X-Tenant-Id", "TR-EVPNC-EMSP-01");
