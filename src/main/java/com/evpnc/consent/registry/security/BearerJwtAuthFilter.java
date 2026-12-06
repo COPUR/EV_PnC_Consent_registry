@@ -110,23 +110,27 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
             reject(req, res, HttpStatus.UNAUTHORIZED, "TOKEN_NOT_YET_VALID", "Bearer JWT not active");
             return;
         }
-        if (!issuerUri.isBlank() && !issuerUri.equals(claims.getIssuer())) {
+        if (issuerUri.isBlank() || !issuerUri.equals(claims.getIssuer())) {
             reject(req, res, HttpStatus.UNAUTHORIZED, "INVALID_ISSUER", "Bearer JWT issuer mismatch");
             return;
         }
-        if (!audience.isBlank() && (claims.getAudience() == null || !claims.getAudience().contains(audience))) {
+        if (audience.isBlank() || claims.getAudience() == null || !claims.getAudience().contains(audience)) {
             reject(req, res, HttpStatus.UNAUTHORIZED, "INVALID_AUDIENCE", "Bearer JWT audience mismatch");
             return;
         }
         String headerTenant = req.getHeader(TenantRequestResolver.HEADER_TENANT_ID);
         Object claimTenant = claims.getClaim("tenant_id");
-        if (headerTenant != null && !headerTenant.isBlank()) {
-            String claimTenantValue = claimTenant == null ? "" : String.valueOf(claimTenant).trim();
-            if (claimTenantValue.isBlank() || !claimTenantValue.equalsIgnoreCase(headerTenant.trim())) {
-                reject(req, res, HttpStatus.FORBIDDEN, "TENANT_MISMATCH",
-                        "Token tenant_id does not match X-Tenant-Id header");
-                return;
-            }
+        String claimTenantValue = claimTenant == null ? "" : String.valueOf(claimTenant).trim();
+        if (claimTenantValue.isBlank()) {
+            reject(req, res, HttpStatus.FORBIDDEN, "TENANT_MISMATCH",
+                    "Authenticated token missing required tenant_id claim");
+            return;
+        }
+        if (headerTenant != null && !headerTenant.isBlank()
+                && !claimTenantValue.equalsIgnoreCase(headerTenant.trim())) {
+            reject(req, res, HttpStatus.FORBIDDEN, "TENANT_MISMATCH",
+                    "Token tenant_id does not match X-Tenant-Id header");
+            return;
         }
         chain.doFilter(req, res);
     }

@@ -99,6 +99,10 @@ class BearerJwtAuthFilterTest {
                 baseClaims().notBeforeTime(Date.from(now.plusSeconds(120))).build())), 401);
         assertStatus(filter, req("Bearer " + sign(rsaKey, baseClaims().issuer("http://bad").build())), 401);
         assertStatus(filter, req("Bearer " + sign(rsaKey, baseClaims().audience(List.of("bad")).build())), 401);
+        assertStatus(new BearerJwtAuthFilter(objectMapper, fixedClock, true, jwksUrl(), "", AUDIENCE, 60L),
+                req("Bearer " + sign(rsaKey, baseClaims().build())), 401);
+        assertStatus(new BearerJwtAuthFilter(objectMapper, fixedClock, true, jwksUrl(), ISSUER, "", 60L),
+                req("Bearer " + sign(rsaKey, baseClaims().build())), 401);
         assertStatus(newFilter(true, ""), req("Bearer " + sign(rsaKey, baseClaims().build())), 401);
 
         jwksStatus = 500;
@@ -122,6 +126,7 @@ class BearerJwtAuthFilterTest {
         MockHttpServletRequest missingTenantReq = req("Bearer " + missingTenantToken);
         missingTenantReq.addHeader("X-Tenant-Id", "tr-evpnc-emsp-01");
         assertStatus(filter, missingTenantReq, 403);
+        assertStatus(filter, req("Bearer " + missingTenantToken), 403);
 
         for (int i = 0; i < 2; i++) {
             MockHttpServletRequest ok = req("Bearer " + valid);

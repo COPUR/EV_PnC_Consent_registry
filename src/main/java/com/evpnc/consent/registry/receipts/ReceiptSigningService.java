@@ -30,7 +30,6 @@ public class ReceiptSigningService {
     private static final String TYP = "consent-receipt+jws";
     private static final String CANONICALIZATION = "RFC8785_JCS";
     private static final String DEFAULT_KEY_ID = "registry-es256-v1";
-    private static final String DEFAULT_JWKS_URI = "http://localhost:18100/jwks.json";
 
     private final KeyPair keyPair;
     private final String keyId;
@@ -38,7 +37,7 @@ public class ReceiptSigningService {
     private final JsonMapper canonicalMapper;
 
     public ReceiptSigningService() {
-        this(generateEcKeyPair(), DEFAULT_KEY_ID, DEFAULT_JWKS_URI);
+        this(generateEcKeyPair(), DEFAULT_KEY_ID, "");
     }
 
     @Autowired
@@ -47,13 +46,13 @@ public class ReceiptSigningService {
     }
 
     public ReceiptSigningService(KeyPair keyPair, String keyId) {
-        this(keyPair, keyId, DEFAULT_JWKS_URI);
+        this(keyPair, keyId, "");
     }
 
     public ReceiptSigningService(KeyPair keyPair, String keyId, String jwksUri) {
         this.keyPair = Objects.requireNonNull(keyPair, "keyPair must not be null");
         this.keyId = Objects.requireNonNull(keyId, "keyId must not be null");
-        this.jwksUri = (jwksUri == null || jwksUri.isBlank()) ? DEFAULT_JWKS_URI : jwksUri.trim();
+        this.jwksUri = jwksUri == null ? "" : jwksUri.trim();
         this.canonicalMapper = JsonMapper.builder()
                 .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
                 .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
