@@ -3,38 +3,56 @@ package com.evpnc.consent.registry.outbox;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.time.Clock;
+import javax.sql.DataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.ObjectMapper;
 
-/** Twelve-Factor Spring configuration wiring outbox repository, Kafka publisher, and relay. */
+/** Twelve-Factor Spring configuration wiring shared {@link DataSource}, outbox repository, publisher, and relay. */
 @Configuration
 public class OutboxConfiguration {
 
-    @Bean
-    OutboxRepository outboxRepository(Clock clock, @Value("${registry.storage.database-url:}") String databaseUrl,
+    @Bean(destroyMethod = "close")
+    @ConditionalOnExpression("!'${registry.storage.database-url:}'.trim().isEmpty()")
+    HikariDataSource primaryDataSource(
+            @Value("${registry.storage.database-url:}") String databaseUrl,
             @Value("${registry.storage.database-user:}") String databaseUser,
-            @Value("${registry.storage.database-password:}") String databasePassword,
-            @Value("${registry.storage.database-required:false}") boolean databaseRequired) {
-        String url = databaseUrl == null ? "" : databaseUrl.trim();
-        if (url.isBlank()) {
-            if (databaseRequired) {
-                throw new IllegalStateException("DATABASE_URL required when DATABASE_REQUIRED=true");
-            }
-            return new InMemoryOutboxRepository(clock);
-        }
+            @Value("${registry.storage.database-password:}") String databasePassword) {
         HikariConfig cfg = new HikariConfig();
-        cfg.setJdbcUrl(url);
+        cfg.setJdbcUrl(databaseUrl == null ? "" : databaseUrl.trim());
         cfg.setUsername(databaseUser == null ? "" : databaseUser.trim());
         cfg.setPassword(databasePassword == null ? "" : databasePassword);
         cfg.setMaximumPoolSize(6);
         cfg.setMinimumIdle(1);
         cfg.setConnectionTimeout(5000L);
-        cfg.setPoolName("con-registry-outbox-hikari");
-        PostgresOutboxRepository repo = new PostgresOutboxRepository(new HikariDataSource(cfg), clock, true);
-        repo.initializeSchema();
-        return repo;
+        cfg.setPoolName("con-registry-primary-hikari");
+        return new HikariDataSource(cfg);
+    }
+
+    @Bean
+    @ConditionalOnBean(DataSource.class)
+    PlatformTransactionManager transactionManager(DataSource dataSource) {
+        return new DataSourceTransactionManager(dataSource);
+    }
+
+    @Bean
+    OutboxRepository outboxRepository(Clock clock, ObjectProvider<DataSource> dataSourceProvider,
+            @Value("${registry.storage.database-required:false}") boolean databaseRequired) {
+        DataSource dataSource = dataSourceProvider.getIfAvailable();
+        if (dataSource == null) {
+            if (databaseRequired) {
+                throw new IllegalStateException("DATABASE_URL required when DATABASE_REQUIRED=true");
+            }
+            return new InMemoryOutboxRepository(clock);
+        }
+        OutboxSchemaMigrationRunner.migrate(dataSource);
+        return new PostgresOutboxRepository(dataSource, clock);
     }
 
     @Bean
@@ -43,8 +61,9 @@ public class OutboxConfiguration {
             @Value("${registry.kafka.max-block-ms:800}") int mb,
             @Value("${registry.kafka.request-timeout-ms:700}") int rt,
             @Value("${registry.kafka.delivery-timeout-ms:1000}") int dt,
-            @Value("${registry.kafka.socket-setup-timeout-ms:700}") int st) {
-        return new KafkaOutboxPublisher(om, bs, cid, mb, rt, dt, st);
+            @Value("${registry.kafka.socket-setup-timeout-ms:700}") int st,
+            @Value("${registry.outbox.tail-scan-limit:200}") long tailScanLimit) {
+        return new KafkaOutboxPublisher(om, bs, cid, mb, rt, dt, st, tailScanLimit);
     }
 
     @Bean

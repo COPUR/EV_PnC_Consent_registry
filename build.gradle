@@ -23,6 +23,7 @@ repositories {
 dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+	implementation 'org.springframework:spring-jdbc'
 	implementation 'com.nimbusds:nimbus-jose-jwt:10.11'
 	implementation 'com.zaxxer:HikariCP'
 	implementation 'org.postgresql:postgresql:42.7.15'

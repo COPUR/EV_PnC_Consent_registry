@@ -1,12 +1,10 @@
 package com.evpnc.consent.registry.outbox;
 
-import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -22,48 +20,14 @@ import java.util.UUID;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.datasource.DataSourceUtils;
 
-/** PostgreSQL {@link OutboxRepository} with advisory-locked DDL, HoL skip-locked claim, and fencing. */
-public class PostgresOutboxRepository implements OutboxRepository, AutoCloseable {
+/** Spring-transaction-aware PostgreSQL {@link OutboxRepository} with HoL skip-locked claim and fencing. */
+public class PostgresOutboxRepository implements OutboxRepository {
 
-    @FunctionalInterface public interface ConnectionSupplier { Connection get() throws SQLException; }
     @FunctionalInterface private interface PsAction<T> { T run(PreparedStatement ps) throws SQLException; }
 
     private static final Logger log = LoggerFactory.getLogger(PostgresOutboxRepository.class);
-    private static final List<String> DDL_STATEMENTS = List.of(
-            "SELECT pg_advisory_xact_lock(748291043)",
-            "CREATE TABLE IF NOT EXISTS public.consent_outbox_events (outbox_id UUID PRIMARY KEY, sequence_no "
-                    + "BIGSERIAL NOT NULL, producer_service VARCHAR(64) NOT NULL CHECK (producer_service IN "
-                    + "('consent-registry', 'consent-decision')), tenant_id VARCHAR(64) NOT NULL, aggregate_type "
-                    + "VARCHAR(64) NOT NULL CHECK (aggregate_type IN ('CONSENT_GRANT', 'CONSENT_DECISION', "
-                    + "'PROPAGATION_TASK')), aggregate_id UUID NOT NULL, aggregate_version BIGINT NOT NULL DEFAULT 1 "
-                    + "CHECK (aggregate_version >= 1), driver_ref VARCHAR(128), event_id UUID NOT NULL, event_type "
-                    + "VARCHAR(64) NOT NULL, topic VARCHAR(128) NOT NULL, partition_key VARCHAR(256) NOT NULL, "
-                    + "payload_json JSONB NOT NULL, headers_json JSONB NOT NULL DEFAULT '{}'::jsonb, correlation_id "
-                    + "VARCHAR(128), traceparent VARCHAR(128), status VARCHAR(24) NOT NULL DEFAULT 'PENDING' CHECK "
-                    + "(status IN ('PENDING','IN_FLIGHT','PUBLISHED','FAILED','DEAD_LETTER')), worker_id "
-                    + "VARCHAR(128), claim_token UUID, claimed_at TIMESTAMPTZ, lease_expires_at TIMESTAMPTZ, "
-                    + "attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0), max_attempts INTEGER NOT NULL "
-                    + "DEFAULT 0 CHECK (max_attempts >= 0), next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-                    + "published_at TIMESTAMPTZ, kafka_partition INTEGER, kafka_offset BIGINT, last_error "
-                    + "VARCHAR(512), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL "
-                    + "DEFAULT NOW(), CONSTRAINT uq_consent_outbox_sequence_no UNIQUE (sequence_no), CONSTRAINT "
-                    + "uq_consent_outbox_event_id UNIQUE (event_id))",
-            "ALTER TABLE public.consent_outbox_events ADD COLUMN IF NOT EXISTS driver_ref VARCHAR(128)",
-            "ALTER TABLE public.consent_outbox_events ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
-            "CREATE INDEX IF NOT EXISTS idx_outbox_relay_poll ON public.consent_outbox_events (sequence_no ASC) "
-                    + "INCLUDE (producer_service, topic, partition_key, status, next_attempt_at, lease_expires_at) "
-                    + "WHERE status IN ('PENDING', 'IN_FLIGHT', 'FAILED')",
-            "CREATE INDEX IF NOT EXISTS idx_outbox_hol_partition ON public.consent_outbox_events (topic, "
-                    + "partition_key, sequence_no ASC) WHERE status IN ('PENDING', 'IN_FLIGHT', 'FAILED')",
-            "CREATE INDEX IF NOT EXISTS idx_outbox_tenant_seq ON public.consent_outbox_events "
-                    + "(tenant_id, sequence_no DESC)",
-            "CREATE INDEX IF NOT EXISTS idx_outbox_tenant_producer_driver ON public.consent_outbox_events "
-                    + "(tenant_id, producer_service, driver_ref)",
-            "CREATE TABLE IF NOT EXISTS public.processed_outbox_events (consumer_group VARCHAR(128) NOT NULL, "
-                    + "event_id UUID NOT NULL, topic VARCHAR(128) NOT NULL, kafka_partition INTEGER NOT NULL, "
-                    + "kafka_offset BIGINT NOT NULL, processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), "
-                    + "PRIMARY KEY (consumer_group, event_id))");
     private static final String COLUMNS = "outbox_id, sequence_no, producer_service, tenant_id, aggregate_type, "
             + "aggregate_id, aggregate_version, driver_ref, event_id, event_type, topic, partition_key, "
             + "payload_json::text AS payload_json, headers_json::text AS headers_json, correlation_id, traceparent, "
@@ -105,33 +69,13 @@ public class PostgresOutboxRepository implements OutboxRepository, AutoCloseable
             + "= NULL, claim_token = NULL, lease_expires_at = NULL, next_attempt_at = ?, updated_at = ? WHERE "
             + "producer_service = ANY(?) AND status = 'IN_FLIGHT' AND (worker_id = ? OR lease_expires_at <= ?)";
 
-    private final ConnectionSupplier connectionSupplier;
+    private final DataSource dataSource;
     private final Clock clock;
-    private final HikariDataSource ownedDataSource;
 
-    public PostgresOutboxRepository(DataSource ds, Clock c) {
-        this(Objects.requireNonNull(ds)::getConnection, c, null);
-    }
-    public PostgresOutboxRepository(HikariDataSource ds, Clock c, boolean owns) {
-        this(Objects.requireNonNull(ds)::getConnection, c, owns ? ds : null);
-    }
-    public PostgresOutboxRepository(ConnectionSupplier supplier, Clock clock) { this(supplier, clock, null); }
-    private PostgresOutboxRepository(ConnectionSupplier supplier, Clock clock, HikariDataSource owned) {
-        this.connectionSupplier = Objects.requireNonNull(supplier, "connectionSupplier");
+    /** Creates a repository bound to the application's Spring-managed {@link DataSource}. */
+    public PostgresOutboxRepository(DataSource dataSource, Clock clock) {
+        this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.ownedDataSource = owned;
-    }
-
-    public void initializeSchema() {
-        try (Connection conn = connectionSupplier.get()) {
-            boolean prevAuto = conn.getAutoCommit();
-            conn.setAutoCommit(false);
-            try (Statement st = conn.createStatement()) {
-                for (String ddl : DDL_STATEMENTS) { st.execute(ddl); }
-                conn.commit();
-            } catch (SQLException ex) { conn.rollback(); throw ex; }
-            finally { restoreAutoCommit(conn, prevAuto); }
-        } catch (SQLException ex) { throw new IllegalStateException("Failed initializing outbox schema", ex); }
     }
 
     @Override public boolean insertIdempotent(OutboxEvent e) {
@@ -213,14 +157,14 @@ public class PostgresOutboxRepository implements OutboxRepository, AutoCloseable
         });
     }
 
-    @Override public void close() { if (ownedDataSource != null) { ownedDataSource.close(); } }
     private boolean execUpdate(String sql, String ctx, Object... params) {
         return withStatement(sql, ctx, Arrays.asList(params), ps -> ps.executeUpdate() > 0);
     }
 
     private <T> T withStatement(String sql, String errCtx, List<Object> params, PsAction<T> action) {
         List<Array> arrays = new ArrayList<>();
-        try (Connection conn = connectionSupplier.get(); PreparedStatement ps = conn.prepareStatement(sql)) {
+        Connection conn = DataSourceUtils.getConnection(dataSource);
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
             for (int i = 0; i < params.size(); i++) {
                 Object val = params.get(i);
                 if (val instanceof String[] strArr) {
@@ -231,7 +175,10 @@ public class PostgresOutboxRepository implements OutboxRepository, AutoCloseable
             }
             return action.run(ps);
         } catch (SQLException ex) { throw new IllegalStateException(errCtx, ex); }
-        finally { arrays.forEach(PostgresOutboxRepository::freeArrayQuietly); }
+        finally {
+            arrays.forEach(PostgresOutboxRepository::freeArrayQuietly);
+            DataSourceUtils.releaseConnection(conn, dataSource);
+        }
     }
 
     private static List<OutboxEvent> readEvents(PreparedStatement ps) throws SQLException {
@@ -287,10 +234,6 @@ public class PostgresOutboxRepository implements OutboxRepository, AutoCloseable
         Objects.requireNonNull(claimToken, "claimToken");
         try { return UUID.fromString(claimToken.trim()); }
         catch (IllegalArgumentException ex) { return DeterministicEventId.fromCanonical("claim|" + claimToken); }
-    }
-    private static void restoreAutoCommit(Connection conn, boolean prev) {
-        try { if (conn.getAutoCommit() != prev) { conn.setAutoCommit(prev); } }
-        catch (SQLException ex) { log.warn("Failed restoring JDBC autoCommit: {}", ex.getMessage()); }
     }
     private static void freeArrayQuietly(Array array) {
         if (array != null) {

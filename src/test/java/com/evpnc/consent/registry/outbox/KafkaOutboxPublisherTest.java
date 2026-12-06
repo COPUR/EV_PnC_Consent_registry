@@ -68,7 +68,7 @@ class KafkaOutboxPublisherTest {
     void handlesFencingRetriableTimeoutsAndBlankBootstrapFailClosed() {
         OutboxEvent ev = OutboxTestFixtures.grantEvent(
                 "t1", UUID.randomUUID(), 2, "drv_k2", 0, Instant.parse("2026-12-06T12:00:00Z"));
-        KafkaOutboxPublisher unconfigured = publisher("", null, null);
+        KafkaOutboxPublisher unconfigured = new KafkaOutboxPublisher(mapper, "", "con-test", 800, 700, 1000, 700, 50L);
         assertThatThrownBy(() -> unconfigured.publish(ev)).isInstanceOf(OutboxPublisher.OutboxPublishException.class);
         assertThat(unconfigured.findPublishedEvent("ev.consent.grant-changed.v1", "k", ev.eventId())).isEmpty();
         MockProducer<String, String> async = new MockProducer<>(

@@ -54,17 +54,30 @@ public class KafkaOutboxPublisher implements OutboxPublisher, AutoCloseable {
     private final int requestTimeoutMs;
     private final int deliveryTimeoutMs;
     private final int socketSetupTimeoutMs;
+    private final long tailScanLimit;
     private final Supplier<Producer<String, String>> producerFactory;
     private final Supplier<Consumer<String, String>> consumerFactory;
     private final Object producerLock = new Object();
     private volatile Producer<String, String> producer;
 
     public KafkaOutboxPublisher(ObjectMapper om, String bs, String cid, int mb, int rt, int dt, int st) {
-        this(om, bs, cid, mb, rt, dt, st, null, null);
+        this(om, bs, cid, mb, rt, dt, st, 200L, null, null);
+    }
+
+    public KafkaOutboxPublisher(ObjectMapper om, String bs, String cid, int mb, int rt, int dt, int st,
+            long tailScanLimit) {
+        this(om, bs, cid, mb, rt, dt, st, tailScanLimit, null, null);
     }
 
     public KafkaOutboxPublisher(ObjectMapper objectMapper, String bootstrapServers, String clientId, int maxBlockMs,
             int requestTimeoutMs, int deliveryTimeoutMs, int socketSetupTimeoutMs,
+            Supplier<Producer<String, String>> producerFactory, Supplier<Consumer<String, String>> consumerFactory) {
+        this(objectMapper, bootstrapServers, clientId, maxBlockMs, requestTimeoutMs, deliveryTimeoutMs,
+                socketSetupTimeoutMs, 200L, producerFactory, consumerFactory);
+    }
+
+    public KafkaOutboxPublisher(ObjectMapper objectMapper, String bootstrapServers, String clientId, int maxBlockMs,
+            int requestTimeoutMs, int deliveryTimeoutMs, int socketSetupTimeoutMs, long tailScanLimit,
             Supplier<Producer<String, String>> producerFactory, Supplier<Consumer<String, String>> consumerFactory) {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.bootstrapServers = bootstrapServers == null ? "" : bootstrapServers.trim();
@@ -73,6 +86,7 @@ public class KafkaOutboxPublisher implements OutboxPublisher, AutoCloseable {
         this.requestTimeoutMs = Math.max(100, requestTimeoutMs);
         this.deliveryTimeoutMs = Math.max(this.requestTimeoutMs, deliveryTimeoutMs);
         this.socketSetupTimeoutMs = Math.max(100, socketSetupTimeoutMs);
+        this.tailScanLimit = Math.max(1L, tailScanLimit);
         this.producerFactory = producerFactory != null
                 ? producerFactory : () -> new KafkaProducer<>(buildProducerProperties());
         this.consumerFactory = consumerFactory != null
@@ -117,7 +131,7 @@ public class KafkaOutboxPublisher implements OutboxPublisher, AutoCloseable {
             long begin = consumer.beginningOffsets(List.of(tp), apiTimeout).getOrDefault(tp, 0L);
             long end = consumer.endOffsets(List.of(tp), apiTimeout).getOrDefault(tp, 0L);
             if (end <= begin) { return Optional.empty(); }
-            consumer.seek(tp, Math.max(begin, end - 200L));
+            consumer.seek(tp, Math.max(begin, end - tailScanLimit));
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(500L, deliveryTimeoutMs));
             for (int empty = 0; System.nanoTime() < deadline; ) {
                 ConsumerRecords<String, String> recs = consumer.poll(Duration.ofMillis(100));
