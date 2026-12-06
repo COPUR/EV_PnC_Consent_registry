@@ -38,4 +38,22 @@ class CumulativeRegressionManifestTest {
         }
         assertThat(body).doesNotContain("| FAIL").doesNotContain("| SKIP");
     }
+
+    @Test
+    void mvp3ManifestDocumentsAllInheritedMvp1Mvp2AndMvp3SuitesAsPassing() throws IOException {
+        Path manifest = Path.of("regression/MVP-3.manifest");
+        assertThat(Files.exists(manifest)).isTrue();
+        String body = Files.readString(manifest, StandardCharsets.UTF_8);
+        for (String required : List.of("[mvp]", "[mvp2]", "[mvp3]", "EV-J1", "CON-P0-PLAYWRIGHT", "EV-J2-REVOKE",
+                "EV-J3-OUTBOX", "EV-J3-GHERKIN", "SmokeTest | PASS", "DecisionProjectionBridgeIntegrationTest | PASS",
+                "GrantLifecycleIntegrationTest | PASS", "PropagationIntegrationTest | PASS",
+                "PropagationMultiPartnerIntegrationTest | PASS", "HttpPropagationDispatcherTest | PASS",
+                "BearerJwtAuthFilterTest | PASS", "MultiTenantIsolationIntegrationTest | PASS",
+                "CumulativeRegressionManifestTest | PASS", "DeterministicEventIdTest | PASS",
+                "InMemoryOutboxRepositoryTest | PASS", "PostgresOutboxRepositoryTest | PASS",
+                "KafkaOutboxPublisherTest | PASS", "OutboxRelayServiceTest | PASS", "OutboxControllerTest | PASS")) {
+            assertThat(body).contains(required);
+        }
+        assertThat(body).doesNotContain("| FAIL").doesNotContain("| SKIP");
+    }
 }
