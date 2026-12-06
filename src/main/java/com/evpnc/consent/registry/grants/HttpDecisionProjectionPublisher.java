@@ -11,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -90,6 +91,14 @@ public class HttpDecisionProjectionPublisher implements DecisionProjectionPublis
             if (auth != null && !auth.isBlank()) {
                 req.header(HttpHeaders.AUTHORIZATION, auth.trim());
             }
+            String correlationId = httpReq.getHeader(TenantRequestResolver.HEADER_CORRELATION_ID);
+            if (correlationId != null && !correlationId.isBlank()) {
+                req.header(TenantRequestResolver.HEADER_CORRELATION_ID, correlationId.trim());
+            }
+            String traceparent = httpReq.getHeader("traceparent");
+            if (traceparent != null && !traceparent.isBlank()) {
+                req.header("traceparent", traceparent.trim());
+            }
         }
         try {
             HttpResponse<String> res = httpClient.send(req.build(), HttpResponse.BodyHandlers.ofString());
@@ -124,7 +133,11 @@ public class HttpDecisionProjectionPublisher implements DecisionProjectionPublis
         map.put("safeguardId", grant.safeguardId());
         map.put("grantedAt", grant.grantedAt());
         map.put("expiresAt", grant.expiresAt());
-        map.put("revokedAt", grant.revokedAt());
+        Instant revokedAt = grant.revokedAt();
+        if ("REVOKED".equalsIgnoreCase(status) && revokedAt == null) {
+            revokedAt = grant.updatedAt();
+        }
+        map.put("revokedAt", revokedAt);
         map.put("updatedAt", grant.updatedAt());
         return map;
     }

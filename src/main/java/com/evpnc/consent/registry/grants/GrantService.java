@@ -28,7 +28,6 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -46,8 +45,11 @@ public class GrantService {
     private final PropagationService propagationService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
+    private static final int LOCK_STRIPES = 64;
+
     private final DecisionProjectionPublisher projectionPublisher;
-    private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
+    private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
+    private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
 
     public GrantService(
             GrantRepository grantRepository,
@@ -251,11 +253,12 @@ public class GrantService {
                 }
                 ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
                 tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
         }
 
-        Object lock = grantLocks.computeIfAbsent(command.grantId(), ignored -> new Object());
+        Object lock = grantLockStripes[Math.floorMod(command.grantId().hashCode(), LOCK_STRIPES)];
         synchronized (lock) {
             ConsentGrant existing = requireByTenantAndId(command.tenantId(), command.grantId());
             tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
@@ -267,6 +270,7 @@ public class GrantService {
                             "REVOKE:" + normalizedKey,
                             new GrantRepository.IdempotencyEntry(fingerprint, existing.grantId()));
                 }
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
 
@@ -328,7 +332,6 @@ public class GrantService {
                     reasonDetail,
                     initiatedBy,
                     revocationReceipt.receiptId());
-            projectionPublisher.publishGrantRevoked(revoked);
             grantRepository.save(revoked);
             GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
                     revoked,
@@ -351,8 +354,27 @@ public class GrantService {
                         "REVOKE:" + normalizedKey,
                         new GrantRepository.IdempotencyEntry(fingerprint, revoked.grantId()));
             }
+            pendingRevocationProjections.add(revoked.grantId());
+            projectionPublisher.publishGrantRevoked(revoked);
+            pendingRevocationProjections.remove(revoked.grantId());
             return revoked;
         }
+    }
+
+    private void flushPendingRevocationProjection(ConsentGrant grant) {
+        if (grant.status() == GrantStatus.REVOKED
+                && pendingRevocationProjections.contains(grant.grantId())) {
+            projectionPublisher.publishGrantRevoked(grant);
+            pendingRevocationProjections.remove(grant.grantId());
+        }
+    }
+
+    private static Object[] createStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
     }
 
     public ConsentGrant getGrant(TenantId tenantId, PrincipalContext principal, UUID grantId) {

@@ -14,7 +14,7 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 /**
- * Env-gated bootstrap seeder for a single configured tenant's EV-J1 purpose and Hubject safeguard.
+ * Env-gated bootstrap seeder for a single configured tenant's EV-J1/EV-J2 purpose and partner safeguards.
  */
 @Component
 public class RegistryBootstrapInitializer implements ApplicationRunner {
@@ -47,7 +47,7 @@ public class RegistryBootstrapInitializer implements ApplicationRunner {
                 "CHARGING-AUTHORISATION",
                 "Plug & Charge Authorisation",
                 "EV Plug and Charge consent",
-                Set.of("EMAID", "SESSION_CDR", "EMAID_CONTRACT_REF"),
+                Set.of("EMAID", "SESSION_CDR", "EMAID_CONTRACT_REF", "TOKEN_UID"),
                 "EXPLICIT_CONSENT",
                 "v1",
                 "sha256-evj1",
@@ -58,6 +58,17 @@ public class RegistryBootstrapInitializer implements ApplicationRunner {
                 "DE",
                 SafeguardMechanism.KVKK_STANDARD_CONTRACT,
                 "KVKK-SCC-2026-EVJ1",
+                SafeguardStatus.ACTIVE,
+                now.minusSeconds(60),
+                now.minusSeconds(60),
+                now.minusSeconds(60),
+                now.plusSeconds(31536000L)));
+        safeguardService.registerSafeguard(new SafeguardService.RegisterSafeguardCommand(
+                tenantId,
+                "gireve",
+                "FR",
+                SafeguardMechanism.KVKK_STANDARD_CONTRACT,
+                "KVKK-SCC-2026-EVJ2-GIREVE",
                 SafeguardStatus.ACTIVE,
                 now.minusSeconds(60),
                 now.minusSeconds(60),

@@ -7,5 +7,6 @@ public enum PropagationStatus {
     PENDING,
     DELIVERED,
     FAILED_RETRYABLE,
+    ESCALATED,
     DEAD_LETTER
 }
