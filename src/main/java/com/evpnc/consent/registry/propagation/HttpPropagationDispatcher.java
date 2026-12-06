@@ -20,11 +20,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.core.JacksonException;
-// Uses project-configured Jackson 3 (tools.jackson.databind)
-import tools.jackson.databind.JsonNode;
-// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -174,7 +170,11 @@ public class HttpPropagationDispatcher implements PropagationDispatcher, AutoClo
         if (task.correlationId() != null && !task.correlationId().isBlank()) {
             body.put("correlationId", task.correlationId());
         }
-        return objectMapper.writeValueAsString(body);
+        try {
+            return objectMapper.writeValueAsString(body);
+        } catch (JacksonException ex) {
+            throw new IllegalStateException("Failed to serialize propagation payload", ex);
+        }
     }
 
     private String extractAckReference(String responseBody, String partnerKey, PropagationTask task) {
@@ -183,10 +183,10 @@ public class HttpPropagationDispatcher implements PropagationDispatcher, AutoClo
             return fallback;
         }
         try {
-            JsonNode node = objectMapper.readTree(responseBody);
-            if (node != null && node.hasNonNull("ackReference")) {
-                String ack = node.get("ackReference").asString("");
-                if (!ack.isBlank()) {
+            Map<?, ?> parsed = objectMapper.readValue(responseBody, Map.class);
+            if (parsed != null) {
+                Object rawAck = parsed.get("ackReference");
+                if (rawAck instanceof String ack && !ack.isBlank()) {
                     return ack.trim();
                 }
             }

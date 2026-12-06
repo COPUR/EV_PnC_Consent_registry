@@ -30,6 +30,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class PropagationService {
 
+    private static final int LOCK_STRIPES = 64;
+
     private final PropagationRepository propagationRepository;
     private final PropagationDispatcher propagationDispatcher;
     private final TenantScopeService tenantScopeService;
@@ -38,7 +40,7 @@ public class PropagationService {
     private final Duration revocationSla;
     private final int maxAttempts;
     private final Duration retryDelay;
-    private final ConcurrentMap<UUID, Object> taskLocks = new ConcurrentHashMap<>();
+    private final Object[] taskLockStripes = createStripes(LOCK_STRIPES);
     private final ConcurrentMap<TenantId, Object> enqueueLocks = new ConcurrentHashMap<>();
 
     public PropagationService(
@@ -213,7 +215,7 @@ public class PropagationService {
         int escalatedCount = 0;
 
         for (PropagationTask candidate : candidates) {
-            Object lock = taskLocks.computeIfAbsent(candidate.taskId(), ignored -> new Object());
+            Object lock = taskLockStripes[Math.floorMod(candidate.taskId().hashCode(), LOCK_STRIPES)];
             synchronized (lock) {
                 Optional<PropagationTask> latestOpt = propagationRepository.findByTenantAndId(
                         tenantId,
@@ -268,7 +270,7 @@ public class PropagationService {
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         assertCanManagePropagation(principal);
 
-        Object lock = taskLocks.computeIfAbsent(taskId, ignored -> new Object());
+        Object lock = taskLockStripes[Math.floorMod(taskId.hashCode(), LOCK_STRIPES)];
         synchronized (lock) {
             PropagationTask existing = propagationRepository.findByTenantAndId(tenantId, taskId)
                     .orElseThrow(() -> new DomainException(
@@ -317,6 +319,14 @@ public class PropagationService {
         ordered.add(commandHub);
         ordered.addAll(roamingPartners);
         return List.copyOf(ordered);
+    }
+
+    private static Object[] createStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
     }
 
     private static List<String> parseRoamingPartners(String raw) {

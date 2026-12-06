@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.AfterAll;
@@ -23,9 +24,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
-import tools.jackson.databind.JsonNode;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
@@ -120,9 +118,10 @@ class PropagationMultiPartnerIntegrationTest {
                 .andExpect(jsonPath("$.escalatedCount").value(0))
                 .andReturn();
 
-        JsonNode firstTasks = objectMapper.readTree(firstDispatch.getResponse().getContentAsString()).get("tasks");
-        assertThat(findByHub(firstTasks, "hubject").get("status").asString()).isEqualTo("DELIVERED");
-        assertThat(findByHub(firstTasks, "gireve").get("status").asString()).isEqualTo("FAILED_RETRYABLE");
+        Map<?, ?> firstJson = objectMapper.readValue(firstDispatch.getResponse().getContentAsString(), Map.class);
+        List<?> firstTasks = (List<?>) firstJson.get("tasks");
+        assertThat(findByHub(firstTasks, "hubject").get("status")).isEqualTo("DELIVERED");
+        assertThat(findByHub(firstTasks, "gireve").get("status")).isEqualTo("FAILED_RETRYABLE");
 
         Thread.sleep(1150L);
 
@@ -135,14 +134,15 @@ class PropagationMultiPartnerIntegrationTest {
                 .andExpect(jsonPath("$.escalatedCount").value(1))
                 .andReturn();
 
-        JsonNode gireveEscalated = objectMapper.readTree(secondDispatch.getResponse().getContentAsString())
-                .get("tasks").get(0);
-        assertThat(gireveEscalated.get("hubId").asString()).isEqualTo("gireve");
-        assertThat(gireveEscalated.get("status").asString()).isEqualTo("ESCALATED");
-        assertThat(gireveEscalated.get("escalated").asBoolean()).isTrue();
-        assertThat(gireveEscalated.get("escalationReason").asString()).isEqualTo("REVOCATION_SLA_BREACHED");
-        assertThat(gireveEscalated.get("slaBreached").asBoolean()).isTrue();
-        assertThat(gireveEscalated.get("attemptCount").asInt()).isEqualTo(2);
+        Map<?, ?> secondJson = objectMapper.readValue(secondDispatch.getResponse().getContentAsString(), Map.class);
+        List<?> secondTasks = (List<?>) secondJson.get("tasks");
+        Map<?, ?> gireveEscalated = findByHub(secondTasks, "gireve");
+        assertThat(gireveEscalated.get("hubId")).isEqualTo("gireve");
+        assertThat(gireveEscalated.get("status")).isEqualTo("ESCALATED");
+        assertThat(gireveEscalated.get("escalated")).isEqualTo(true);
+        assertThat(gireveEscalated.get("escalationReason")).isEqualTo("REVOCATION_SLA_BREACHED");
+        assertThat(gireveEscalated.get("slaBreached")).isEqualTo(true);
+        assertThat(((Number) gireveEscalated.get("attemptCount")).intValue()).isEqualTo(2);
     }
 
     private String createGrant(String tenant, String driverRef, String hubId) throws Exception {
@@ -159,12 +159,13 @@ class PropagationMultiPartnerIntegrationTest {
                         .content(body))
                 .andExpect(status().isCreated())
                 .andReturn();
-        return objectMapper.readTree(res.getResponse().getContentAsString()).get("grantId").asString();
+        Map<?, ?> created = objectMapper.readValue(res.getResponse().getContentAsString(), Map.class);
+        return String.valueOf(created.get("grantId"));
     }
 
-    private static JsonNode findByHub(JsonNode tasks, String hubId) {
-        for (JsonNode task : tasks) {
-            if (hubId.equals(task.get("hubId").asString())) {
+    private static Map<?, ?> findByHub(List<?> tasks, String hubId) {
+        for (Object item : tasks) {
+            if (item instanceof Map<?, ?> task && hubId.equals(task.get("hubId"))) {
                 return task;
             }
         }
