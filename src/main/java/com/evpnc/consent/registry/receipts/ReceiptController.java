@@ -19,7 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
  * Tenant-isolated REST endpoints for retrieving signed consent receipts (RC-REC-001).
  */
 @RestController
-@RequestMapping("/api/v1/grants")
+@RequestMapping({"/api/v1/grants", "/v1/grants"})
 public class ReceiptController {
 
     private final ReceiptService receiptService;
