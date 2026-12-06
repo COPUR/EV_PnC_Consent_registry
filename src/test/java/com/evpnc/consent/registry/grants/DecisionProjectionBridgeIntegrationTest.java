@@ -153,6 +153,20 @@ class DecisionProjectionBridgeIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].status").value("PENDING"));
+
+        // Retrying revocation once Decision recovers flushes the pending REVOKED projection.
+        int countBeforeRetry = RECORDED.size();
+        stubStatus = 202;
+        mockMvc.perform(post("/v1/grants/" + grantId + "/revoke")
+                        .header("X-Tenant-Id", "tr-evpnc-emsp-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVOKED"));
+        assertThat(RECORDED).hasSize(countBeforeRetry + 1);
+        JsonNode retriedPayload = objectMapper.readTree(RECORDED.getLast().body());
+        assertThat(retriedPayload.get("grantId").asString()).isEqualTo(grantId);
+        assertThat(retriedPayload.get("status").asString()).isEqualTo("REVOKED");
     }
 
     @Test

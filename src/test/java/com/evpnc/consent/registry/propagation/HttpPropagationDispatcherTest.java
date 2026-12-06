@@ -21,9 +21,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
+// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.databind.JsonNode;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
+// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.databind.ObjectMapper;
 
 class HttpPropagationDispatcherTest {
@@ -69,13 +69,14 @@ class HttpPropagationDispatcherTest {
     }
 
     @Test
-    void dispatches202WithForwardedHeadersAndParsesAckReference() throws Exception {
+    void dispatches202WithServiceBearerTokenOnlyAndNeverForwardsInboundJwt() throws Exception {
         String endpoints = "hubject=http://127.0.0.1:" + server.getAddress().getPort()
                 + "/v1/partner-webhooks/hubject/revocations";
-        dispatcher = new HttpPropagationDispatcher(objectMapper, "http", true, endpoints, 1500L, "");
+        dispatcher = new HttpPropagationDispatcher(
+                objectMapper, "http", true, endpoints, 1500L, "partner-svc-token-202");
 
         MockHttpServletRequest inbound = new MockHttpServletRequest();
-        inbound.addHeader("Authorization", "Bearer operator-jwt-123");
+        inbound.addHeader("Authorization", "Bearer user-operator-jwt-must-not-leak");
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(inbound));
 
         PropagationTask task = sampleTask("hubject", "corr-http-202");
@@ -86,7 +87,8 @@ class HttpPropagationDispatcherTest {
         assertThat(result.errorDetail()).isNull();
         assertThat(captured).hasSize(1);
         CapturedWebhook req = captured.get(0);
-        assertThat(req.authorization()).isEqualTo("Bearer operator-jwt-123");
+        assertThat(req.authorization()).isEqualTo("Bearer partner-svc-token-202");
+        assertThat(req.authorization()).doesNotContain("user-operator-jwt-must-not-leak");
         assertThat(req.tenantId()).isEqualTo("tr-evpnc-emsp-01");
         assertThat(req.correlationId()).isEqualTo("corr-http-202");
         JsonNode json = objectMapper.readTree(req.body());

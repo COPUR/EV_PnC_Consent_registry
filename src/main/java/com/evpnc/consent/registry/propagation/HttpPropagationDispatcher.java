@@ -2,7 +2,6 @@ package com.evpnc.consent.registry.propagation;
 
 import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
 import jakarta.annotation.PreDestroy;
-import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -21,13 +20,11 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
+// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.core.JacksonException;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
+// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.databind.JsonNode;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
+// Uses project-configured Jackson 3 (tools.jackson.databind)
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -200,13 +197,6 @@ public class HttpPropagationDispatcher implements PropagationDispatcher, AutoClo
     }
 
     private String resolveAuthorizationHeader() {
-        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
-            HttpServletRequest request = attrs.getRequest();
-            String inboundAuth = request.getHeader(HttpHeaders.AUTHORIZATION);
-            if (inboundAuth != null && !inboundAuth.isBlank()) {
-                return inboundAuth.trim();
-            }
-        }
         if (serviceBearerToken.isBlank()) {
             return null;
         }

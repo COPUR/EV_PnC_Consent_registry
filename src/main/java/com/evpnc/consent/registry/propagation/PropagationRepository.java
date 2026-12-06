@@ -25,5 +25,12 @@ public interface PropagationRepository {
             int grantVersion,
             String hubId);
 
+    Optional<PropagationTask> findBySiblingCorrelation(
+            TenantId tenantId,
+            String driverRef,
+            String purposeCode,
+            String hubId,
+            String correlationId);
+
     List<PropagationTask> findByTenant(TenantId tenantId);
 }

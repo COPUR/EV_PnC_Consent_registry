@@ -48,6 +48,7 @@ public class GrantService {
     private final Clock clock;
     private final DecisionProjectionPublisher projectionPublisher;
     private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
+    private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
 
     public GrantService(
             GrantRepository grantRepository,
@@ -251,6 +252,7 @@ public class GrantService {
                 }
                 ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
                 tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
         }
@@ -267,6 +269,7 @@ public class GrantService {
                             "REVOKE:" + normalizedKey,
                             new GrantRepository.IdempotencyEntry(fingerprint, existing.grantId()));
                 }
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
 
@@ -350,8 +353,18 @@ public class GrantService {
                         "REVOKE:" + normalizedKey,
                         new GrantRepository.IdempotencyEntry(fingerprint, revoked.grantId()));
             }
+            pendingRevocationProjections.add(revoked.grantId());
             projectionPublisher.publishGrantRevoked(revoked);
+            pendingRevocationProjections.remove(revoked.grantId());
             return revoked;
+        }
+    }
+
+    private void flushPendingRevocationProjection(ConsentGrant grant) {
+        if (grant.status() == GrantStatus.REVOKED
+                && pendingRevocationProjections.contains(grant.grantId())) {
+            projectionPublisher.publishGrantRevoked(grant);
+            pendingRevocationProjections.remove(grant.grantId());
         }
     }
 

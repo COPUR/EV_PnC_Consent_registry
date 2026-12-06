@@ -115,9 +115,6 @@ public class PropagationService {
         Object lock = enqueueLocks.computeIfAbsent(command.tenantId(), ignored -> new Object());
         synchronized (lock) {
             PropagationTask primaryTask = null;
-            List<PropagationTask> existingTenantTasks = (!roamingPartners.isEmpty() && normalizedCorrelation != null)
-                    ? propagationRepository.findByTenant(command.tenantId())
-                    : List.of();
             for (String targetHub : targetHubs) {
                 Optional<PropagationTask> existing = propagationRepository.findByTenantAndGrantVersionAndHub(
                         command.tenantId(),
@@ -128,12 +125,15 @@ public class PropagationService {
                 if (existing.isPresent()) {
                     resolved = existing.get();
                 } else {
-                    Optional<PropagationTask> siblingMatch = findSiblingMatch(
-                            existingTenantTasks,
-                            normalizedDriver,
-                            normalizedPurpose,
-                            targetHub,
-                            normalizedCorrelation);
+                    Optional<PropagationTask> siblingMatch = (!roamingPartners.isEmpty()
+                            && normalizedCorrelation != null)
+                            ? propagationRepository.findBySiblingCorrelation(
+                                    command.tenantId(),
+                                    normalizedDriver,
+                                    normalizedPurpose,
+                                    targetHub,
+                                    normalizedCorrelation)
+                            : Optional.empty();
                     if (siblingMatch.isPresent()) {
                         resolved = siblingMatch.get();
                     } else {
@@ -317,23 +317,6 @@ public class PropagationService {
         ordered.add(commandHub);
         ordered.addAll(roamingPartners);
         return List.copyOf(ordered);
-    }
-
-    private static Optional<PropagationTask> findSiblingMatch(
-            List<PropagationTask> existingTasks,
-            String driverRef,
-            String purposeCode,
-            String targetHub,
-            String correlationId) {
-        if (correlationId == null || existingTasks.isEmpty()) {
-            return Optional.empty();
-        }
-        return existingTasks.stream()
-                .filter(task -> task.driverRef().equals(driverRef)
-                        && task.purposeCode().equals(purposeCode)
-                        && task.hubId().equals(targetHub)
-                        && correlationId.equals(task.correlationId()))
-                .findFirst();
     }
 
     private static List<String> parseRoamingPartners(String raw) {
