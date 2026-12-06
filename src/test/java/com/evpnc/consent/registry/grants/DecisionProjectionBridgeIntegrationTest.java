@@ -115,7 +115,44 @@ class DecisionProjectionBridgeIntegrationTest {
                         .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REVOKED"));
         assertThat(RECORDED).hasSize(3);
-        assertThat(objectMapper.readTree(RECORDED.get(2).body()).get("status").asString()).isEqualTo("REVOKED");
+        JsonNode revokedPayload = objectMapper.readTree(RECORDED.get(2).body());
+        assertThat(revokedPayload.get("status").asString()).isEqualTo("REVOKED");
+        assertThat(revokedPayload.get("revokedAt").asString()).isNotBlank();
+    }
+
+    @Test
+    void commitsLocalRevocationBeforeProjectionEvenWhenDecisionReturns503() throws Exception {
+        String grantBody = objectMapper.writeValueAsString(Map.of(
+                "driverRef", "drv_evj2_durable_001", "hubId", "gireve", "purposeCode", "CHARGING-AUTHORISATION",
+                "dataCategories", Set.of("TOKEN_UID"), "collectionMethod", "IN_APP_EXPLICIT",
+                "language", "en", "noticeVersion", "v1", "noticeContentHash", "sha256-evj1"));
+        MvcResult createResult = mockMvc.perform(post("/v1/grants")
+                        .header("X-Tenant-Id", "tr-evpnc-emsp-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(grantBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String grantId = objectMapper.readTree(createResult.getResponse().getContentAsString())
+                .get("grantId").asString();
+
+        stubStatus = 503;
+        mockMvc.perform(post("/v1/grants/" + grantId + "/revoke")
+                        .header("X-Tenant-Id", "tr-evpnc-emsp-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("DECISION_PROJECTION_FAILED"));
+
+        mockMvc.perform(get("/v1/grants/" + grantId)
+                        .header("X-Tenant-Id", "tr-evpnc-emsp-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVOKED"));
+
+        mockMvc.perform(get("/v1/propagation/tasks?grantId=" + grantId)
+                        .header("X-Tenant-Id", "tr-evpnc-emsp-01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].status").value("PENDING"));
     }
 
     @Test

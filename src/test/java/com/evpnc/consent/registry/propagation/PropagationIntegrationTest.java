@@ -143,6 +143,50 @@ class PropagationIntegrationTest {
                 .andExpect(jsonPath("$[0].taskId").value(taskIdB));
     }
 
+    @Test
+    void supportsV1PropagationAliasRoutesAndExposesEscalationFields() throws Exception {
+        String tenant = uniqueTenant("prop-v1-alias");
+        registerActiveSafeguard(tenant, "hubject");
+        String grantId = createAndRevokeGrant(tenant, "drv_prop_alias", "hubject");
+
+        MvcResult listRes = mockMvc.perform(get("/v1/propagation/tasks?status=PENDING")
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].grantId").value(grantId))
+                .andExpect(jsonPath("$[0].escalated").value(false))
+                .andReturn();
+        String taskId = objectMapper.readTree(listRes.getResponse().getContentAsString())
+                .get(0).get("taskId").asString();
+
+        mockMvc.perform(post("/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(1))
+                .andExpect(jsonPath("$.deliveredCount").value(1))
+                .andExpect(jsonPath("$.escalatedCount").value(0))
+                .andExpect(jsonPath("$.tasks[0].taskId").value(taskId))
+                .andExpect(jsonPath("$.tasks[0].status").value("DELIVERED"));
+
+        String ackGrantId = createAndRevokeGrant(tenant, "drv_prop_alias_ack", "hubject");
+        MvcResult ackList = mockMvc.perform(get("/v1/propagation/tasks?grantId=" + ackGrantId)
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andReturn();
+        String ackTaskId = objectMapper.readTree(ackList.getResponse().getContentAsString())
+                .get(0).get("taskId").asString();
+
+        mockMvc.perform(post("/v1/propagation/tasks/" + ackTaskId + "/ack")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"ackReference\":\"v1-alias-ack\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("DELIVERED"))
+                .andExpect(jsonPath("$.hubAckReference").value("v1-alias-ack"));
+    }
+
     private String createAndRevokeGrant(String tenant, String driverRef, String hubId) throws Exception {
         MvcResult createRes = mockMvc.perform(post("/api/v1/grants")
                         .header("X-Tenant-Id", tenant)

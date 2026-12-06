@@ -328,7 +328,6 @@ public class GrantService {
                     reasonDetail,
                     initiatedBy,
                     revocationReceipt.receiptId());
-            projectionPublisher.publishGrantRevoked(revoked);
             grantRepository.save(revoked);
             GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
                     revoked,
@@ -351,6 +350,7 @@ public class GrantService {
                         "REVOKE:" + normalizedKey,
                         new GrantRepository.IdempotencyEntry(fingerprint, revoked.grantId()));
             }
+            projectionPublisher.publishGrantRevoked(revoked);
             return revoked;
         }
     }

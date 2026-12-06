@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -150,6 +151,159 @@ class PropagationServiceTest {
         assertThat(delivered.lastError()).isNull();
         assertThat(delivered.hubAckReference()).isEqualTo("hub-recovered-ack");
         assertThat(delivered.isSlaBreachedAt(clock.instant())).isFalse();
+    }
+
+    @Test
+    void fansOutMultiPartnerRevocationAndDeduplicatesSiblingsByCorrelationId() {
+        TenantScopeService tenantScopeService = new TenantScopeService(
+                new InMemoryTenantRepository(),
+                new TenantProperties(),
+                clock);
+        InMemoryPropagationRepository repository = new InMemoryPropagationRepository();
+        PropagationService fanOutService = new PropagationService(
+                repository,
+                task -> PropagationDispatcher.DispatchResult.success("ok-" + task.hubId()),
+                tenantScopeService,
+                clock,
+                "hubject, gireve",
+                2L,
+                3,
+                500L);
+
+        Instant revokedAt = clock.instant();
+        PropagationTask primary = fanOutService.enqueueRevocation(
+                new PropagationService.EnqueueRevocationCommand(
+                        tenantId,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        2,
+                        "drv_fanout_001",
+                        "hubject",
+                        "CHARGING-AUTHORISATION",
+                        "USER_WITHDREW_CONSENT",
+                        revokedAt,
+                        "corr-shared-evj2"));
+
+        assertThat(primary.hubId()).isEqualTo("hubject");
+        assertThat(primary.dueAt()).isEqualTo(revokedAt.plusSeconds(2));
+
+        List<PropagationTask> afterFirst = fanOutService.listTasks(
+                tenantId,
+                servicePrincipal,
+                null,
+                null,
+                null);
+        assertThat(afterFirst).hasSize(2);
+        assertThat(afterFirst).extracting(PropagationTask::hubId).containsExactly("hubject", "gireve");
+
+        fanOutService.enqueueRevocation(
+                new PropagationService.EnqueueRevocationCommand(
+                        tenantId,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        2,
+                        "drv_fanout_001",
+                        "gireve",
+                        "CHARGING-AUTHORISATION",
+                        "USER_WITHDREW_CONSENT",
+                        revokedAt,
+                        "corr-shared-evj2"));
+
+        assertThat(fanOutService.listTasks(tenantId, servicePrincipal, null, null, null)).hasSize(2);
+
+        fanOutService.enqueueRevocation(
+                new PropagationService.EnqueueRevocationCommand(
+                        tenantId,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        2,
+                        "drv_fanout_001",
+                        "gireve",
+                        "CHARGING-AUTHORISATION",
+                        "USER_WITHDREW_CONSENT",
+                        revokedAt,
+                        "corr-distinct-evj2"));
+
+        assertThat(fanOutService.listTasks(tenantId, servicePrincipal, null, null, null)).hasSize(4);
+    }
+
+    @Test
+    void transitionsFailedRetryableToEscalatedAfterSlaExpiryAndHonorsRetryDelay() {
+        TenantScopeService tenantScopeService = new TenantScopeService(
+                new InMemoryTenantRepository(),
+                new TenantProperties(),
+                clock);
+        InMemoryPropagationRepository repository = new InMemoryPropagationRepository();
+        PropagationDispatcher partnerSelectiveDispatcher = task -> "hubject".equals(task.hubId())
+                ? PropagationDispatcher.DispatchResult.success("dryrun-hubject-" + task.taskId())
+                : PropagationDispatcher.DispatchResult.failure(
+                        "Partner HTTP 503: https://user:secret@gireve.example/hook?token=abc");
+        PropagationService slaService = new PropagationService(
+                repository,
+                partnerSelectiveDispatcher,
+                tenantScopeService,
+                clock,
+                "hubject,gireve",
+                2L,
+                3,
+                500L);
+
+        Instant revokedAt = clock.instant();
+        slaService.enqueueRevocation(
+                new PropagationService.EnqueueRevocationCommand(
+                        tenantId,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        2,
+                        "drv_sla_001",
+                        "hubject",
+                        "CHARGING-AUTHORISATION",
+                        "USER_WITHDREW_CONSENT",
+                        revokedAt,
+                        "corr-sla-evj2"));
+
+        PropagationService.DispatchSummary first = slaService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(first.processedCount()).isEqualTo(2);
+        assertThat(first.deliveredCount()).isEqualTo(1);
+        assertThat(first.retryableFailureCount()).isEqualTo(1);
+        assertThat(first.escalatedCount()).isZero();
+
+        PropagationTask gireveFirst = first.tasks().stream()
+                .filter(task -> "gireve".equals(task.hubId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(gireveFirst.status()).isEqualTo(PropagationStatus.FAILED_RETRYABLE);
+        assertThat(gireveFirst.escalated()).isFalse();
+        assertThat(gireveFirst.nextAttemptAt()).isEqualTo(revokedAt.plusMillis(500));
+        assertThat(gireveFirst.lastError()).doesNotContain("token=abc").doesNotContain("user:secret@");
+
+        clock.advance(Duration.ofMillis(100));
+        PropagationService.DispatchSummary tooEarly = slaService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(tooEarly.processedCount()).isZero();
+
+        clock.advance(Duration.ofSeconds(2));
+        PropagationService.DispatchSummary second = slaService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(second.processedCount()).isEqualTo(1);
+        assertThat(second.escalatedCount()).isEqualTo(1);
+        PropagationTask gireveEscalated = second.tasks().get(0);
+        assertThat(gireveEscalated.status()).isEqualTo(PropagationStatus.ESCALATED);
+        assertThat(gireveEscalated.escalated()).isTrue();
+        assertThat(gireveEscalated.escalationReason()).isEqualTo("REVOCATION_SLA_BREACHED");
+        assertThat(gireveEscalated.escalatedAt()).isEqualTo(clock.instant());
+        assertThat(gireveEscalated.attemptCount()).isEqualTo(2);
+        assertThat(gireveEscalated.isActionable()).isTrue();
+
+        clock.advance(Duration.ofSeconds(1));
+        PropagationService.DispatchSummary third = slaService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(third.escalatedCount()).isEqualTo(1);
+        PropagationTask gireveMaxed = third.tasks().get(0);
+        assertThat(gireveMaxed.status()).isEqualTo(PropagationStatus.ESCALATED);
+        assertThat(gireveMaxed.attemptCount()).isEqualTo(3);
+        assertThat(gireveMaxed.nextAttemptAt()).isNull();
+        assertThat(gireveMaxed.isActionable()).isFalse();
+
+        PropagationService.DispatchSummary fourth = slaService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(fourth.processedCount()).isZero();
     }
 
     private static final class MutableClock extends Clock {
