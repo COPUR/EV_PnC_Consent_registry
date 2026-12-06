@@ -1,5 +1,8 @@
 package com.evpnc.consent.registry.propagation;
 
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
@@ -13,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -22,6 +26,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Manages asynchronous roaming-hub revocation propagation tasks, bounded retries, dead-lettering,
@@ -31,6 +36,7 @@ import org.springframework.stereotype.Service;
 public class PropagationService {
 
     private static final int LOCK_STRIPES = 64;
+    private static final String DEFAULT_PROPAGATION_TOPIC = "ev.consent.revocation-propagation.v1";
 
     private final PropagationRepository propagationRepository;
     private final PropagationDispatcher propagationDispatcher;
@@ -40,58 +46,44 @@ public class PropagationService {
     private final Duration revocationSla;
     private final int maxAttempts;
     private final Duration retryDelay;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String propagationTopic;
+    private final int outboxMaxAttempts;
     private final Object[] taskLockStripes = createStripes(LOCK_STRIPES);
     private final ConcurrentMap<TenantId, Object> enqueueLocks = new ConcurrentHashMap<>();
 
-    public PropagationService(
-            PropagationRepository propagationRepository,
-            TenantScopeService tenantScopeService,
-            Clock clock) {
-        this(propagationRepository, new DefaultPropagationDispatcher(), tenantScopeService, clock);
+    public PropagationService(PropagationRepository pr, TenantScopeService ts, Clock c) {
+        this(pr, new DefaultPropagationDispatcher(), ts, c);
     }
 
-    public PropagationService(
-            PropagationRepository propagationRepository,
-            PropagationDispatcher propagationDispatcher,
-            TenantScopeService tenantScopeService,
-            Clock clock) {
-        this(
-                propagationRepository,
-                propagationDispatcher,
-                tenantScopeService,
-                clock,
-                "",
-                PropagationTask.REVOCATION_SLA.toSeconds(),
-                PropagationTask.DEFAULT_MAX_ATTEMPTS,
-                0L);
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c) {
+        this(pr, d, ts, c, "", PropagationTask.REVOCATION_SLA.toSeconds(), PropagationTask.DEFAULT_MAX_ATTEMPTS, 0L);
+    }
+
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
+            String partners, long slaSec, int maxAtt, long retryMs) {
+        this(pr, d, ts, c, partners, slaSec, maxAtt, retryMs,
+                Optional.empty(), Optional.empty(), DEFAULT_PROPAGATION_TOPIC, 0);
     }
 
     @Autowired
-    public PropagationService(
-            PropagationRepository propagationRepository,
-            PropagationDispatcher propagationDispatcher,
-            TenantScopeService tenantScopeService,
-            Clock clock,
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
             @Value("${registry.propagation.roaming-partners:}") String roamingPartnersConfig,
             @Value("${registry.propagation.revocation-sla-seconds:60}") long revocationSlaSeconds,
             @Value("${registry.propagation.max-attempts:3}") int maxAttempts,
-            @Value("${registry.propagation.retry-delay-ms:0}") long retryDelayMs) {
-        this.propagationRepository = Objects.requireNonNull(
-                propagationRepository,
-                "propagationRepository must not be null");
-        this.propagationDispatcher = Objects.requireNonNull(
-                propagationDispatcher,
-                "propagationDispatcher must not be null");
-        this.tenantScopeService = Objects.requireNonNull(
-                tenantScopeService,
-                "tenantScopeService must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+            @Value("${registry.propagation.retry-delay-ms:0}") long retryDelayMs,
+            Optional<OutboxRepository> outboxRepository, Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.revocation-propagation:ev.consent.revocation-propagation.v1}")
+            String propagationTopic, @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+        this.propagationRepository = Objects.requireNonNull(pr, "propagationRepository");
+        this.propagationDispatcher = Objects.requireNonNull(d, "propagationDispatcher");
+        this.tenantScopeService = Objects.requireNonNull(ts, "tenantScopeService");
+        this.clock = Objects.requireNonNull(c, "clock");
         if (revocationSlaSeconds < 1L) {
             throw new IllegalArgumentException("registry.propagation.revocation-sla-seconds must be >= 1");
         }
-        if (maxAttempts < 1) {
-            throw new IllegalArgumentException("registry.propagation.max-attempts must be >= 1");
-        }
+        if (maxAttempts < 1) { throw new IllegalArgumentException("registry.propagation.max-attempts must be >= 1"); }
         if (retryDelayMs < 0L) {
             throw new IllegalArgumentException("registry.propagation.retry-delay-ms must be >= 0");
         }
@@ -99,6 +91,11 @@ public class PropagationService {
         this.revocationSla = Duration.ofSeconds(revocationSlaSeconds);
         this.maxAttempts = maxAttempts;
         this.retryDelay = Duration.ofMillis(retryDelayMs);
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.propagationTopic = (propagationTopic == null || propagationTopic.isBlank())
+                ? DEFAULT_PROPAGATION_TOPIC : propagationTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public PropagationTask enqueueRevocation(EnqueueRevocationCommand command) {
@@ -230,6 +227,7 @@ public class PropagationService {
                 }
                 PropagationTask updated = attemptDispatch(current, attemptAt);
                 propagationRepository.save(updated);
+                enqueuePropagationEvent(updated, attemptAt);
                 updatedTasks.add(updated);
 
                 switch (updated.status()) {
@@ -290,8 +288,38 @@ public class PropagationService {
             String effectiveAck = (ackReference == null || ackReference.isBlank())
                     ? "manual-ack:" + existing.hubId() + ":" + existing.taskId()
                     : ackReference.trim();
-            return propagationRepository.save(existing.markAcknowledged(clock.instant(), effectiveAck));
+            Instant ackAt = clock.instant();
+            PropagationTask acked = propagationRepository.save(existing.markAcknowledged(ackAt, effectiveAck));
+            enqueuePropagationEvent(acked, ackAt);
+            return acked;
         }
+    }
+
+    private void enqueuePropagationEvent(PropagationTask task, Instant occurredAt) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = task.tenantId().value();
+        UUID eventId = DeterministicEventId.forRevocationPropagation(
+                tenantValue, task.taskId(), task.attemptCount(), task.status().name());
+        String corr = (task.correlationId() != null && !task.correlationId().isBlank()) ? task.correlationId().trim()
+                : OutboxSupport.currentRequestCorrelationId(task.grantId().toString());
+        String eventType = "RevocationPropagationStateChanged";
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1, "occurredAt", occurredAt,
+                "tenantId", tenantValue, "taskId", task.taskId(), "grantId", task.grantId(),
+                "revocationEventId", task.revocationEventId(), "grantVersion", task.grantVersion(),
+                "driverRef", task.driverRef(), "hubId", task.hubId(), "purposeCode", task.purposeCode(),
+                "reasonCode", task.reasonCode(), "status", task.status().name(), "attemptCount", task.attemptCount(),
+                "maxAttempts", task.maxAttempts(), "slaBreached", task.isSlaBreachedAt(occurredAt),
+                "dueAt", task.dueAt(), "deliveredAt", task.deliveredAt(), "hubAckReference", task.hubAckReference(),
+                "lastError", task.lastError(), "correlationId", corr);
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + task.grantId().toString().toLowerCase(Locale.ROOT)
+                + ":" + task.hubId().toLowerCase(Locale.ROOT);
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue,
+                OutboxSupport.AGGREGATE_PROPAGATION_TASK, task.taskId(), Math.max(1L, task.attemptCount() + 1L),
+                task.driverRef(), eventId, eventType, propagationTopic, key, payload, corr, task.grantId(),
+                outboxMaxAttempts, occurredAt);
     }
 
     private PropagationTask attemptDispatch(PropagationTask task, Instant attemptAt) {
