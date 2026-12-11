@@ -74,6 +74,16 @@ class KmsHsmReceiptSignerTest {
         assertThatThrownBy(() -> cfg.receiptSignerPort(
                 "local", "unknown-mode", "", "k1", "", 3000L, om, clk))
                 .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cfg.receiptSignerPort(
+                "production", "kms-http", "http://kms.local?q=1", "k1", "tok", 3000L, om, clk))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> cfg.receiptSignerPort(
+                "production", "kms-http", "http://user@kms.local", "k1", "tok", 3000L, om, clk))
+                .isInstanceOf(IllegalStateException.class);
+        ReceiptSignerPort kmsPort = cfg.receiptSignerPort(
+                "production", "kms-http", "https://kms.evpnc.local/", "k1", "tok", 3000L, om, clk);
+        assertThat(kmsPort).isInstanceOf(KmsHsmReceiptSignerAdapter.class);
+        assertThat(kmsPort.adapterMode()).isEqualTo("kms-http");
     }
 
     @Test
@@ -95,6 +105,9 @@ class KmsHsmReceiptSignerTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> keys = (List<Map<String, Object>>) local.exportJwks().get("keys");
         assertThat(keys).hasSize(2);
+        assertThat(svc.getKeyId()).isEqualTo("registry-es256-v2");
+        assertThat(svc.getPublicKey()).isNotNull();
+        assertThat(svc.exportJwks()).containsKey("keys");
 
         ConsentReceipt wrongAlg = new ConsentReceipt(
                 r2.schemaVersion(), r2.receiptId(), r2.grantId(), r2.tenantId(), r2.version(), r2.status(),
