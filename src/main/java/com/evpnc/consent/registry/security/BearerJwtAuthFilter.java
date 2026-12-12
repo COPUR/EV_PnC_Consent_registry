@@ -23,10 +23,14 @@ import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -35,16 +39,17 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
-// Spring Boot 4.1.2 ships Jackson 3 under tools.jackson.databind (verified by ./gradlew check)
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Enforces RS256 Bearer JWT authentication and tenant claim alignment on {@code /v1/**} and {@code /api/v1/**}.
+ * Enforces RS256 Bearer JWT authentication, OAuth2 scope enforcement on dashboard routes,
+ * and tenant claim alignment on {@code /v1/**} and {@code /api/v1/**}.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class BearerJwtAuthFilter extends OncePerRequestFilter {
 
+    public static final String ATTR_VERIFIED_CLAIMS = BearerJwtAuthFilter.class.getName() + ".VERIFIED_CLAIMS";
     private static final long JWKS_TTL_SECONDS = 300L;
     private static final long JWKS_REFRESH_COOLDOWN_SECONDS = 10L;
 
@@ -132,7 +137,76 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
                     "Token tenant_id does not match X-Tenant-Id header");
             return;
         }
+        if (!hasRequiredScope(req, claims)) {
+            reject(req, res, HttpStatus.FORBIDDEN, "INSUFFICIENT_SCOPE",
+                    "Token lacks required OAuth2 scope for endpoint");
+            return;
+        }
+        req.setAttribute(ATTR_VERIFIED_CLAIMS, claims);
         chain.doFilter(req, res);
+    }
+
+    private static boolean hasRequiredScope(HttpServletRequest req, JWTClaimsSet claims) {
+        String uri = req.getRequestURI();
+        if (uri == null || (!isDashboardRoute(uri) && !claimsHasAnyConsentScope(claims))) {
+            return true;
+        }
+        Set<String> scopes = extractScopes(claims);
+        if (scopes.isEmpty()) {
+            return !isDashboardRoute(uri);
+        }
+        String method = req.getMethod() == null ? "GET" : req.getMethod().toUpperCase(Locale.ROOT);
+        boolean writeOp = "POST".equals(method) || "PUT".equals(method)
+                || "PATCH".equals(method) || "DELETE".equals(method);
+        if (writeOp) {
+            return scopes.contains("ev:consent:write")
+                    || scopes.contains("consent:grants:write")
+                    || scopes.contains("consent:projections:write");
+        }
+        return scopes.contains("ev:consent:read")
+                || scopes.contains("ev:consent:write")
+                || scopes.contains("consent:receipts:read")
+                || scopes.contains("consent:grants:write")
+                || scopes.contains("consent:projections:write");
+    }
+
+    private static boolean isDashboardRoute(String uri) {
+        return uri.startsWith("/api/v1/dashboard") || uri.startsWith("/v1/dashboard")
+                || uri.startsWith("/api/v1/metrics") || uri.startsWith("/v1/metrics")
+                || uri.startsWith("/api/v1/telemetry/") || uri.startsWith("/v1/telemetry/")
+                || uri.startsWith("/api/v1/driver/") || uri.startsWith("/v1/driver/");
+    }
+
+    private static boolean claimsHasAnyConsentScope(JWTClaimsSet claims) {
+        for (String s : extractScopes(claims)) {
+            if (s.startsWith("ev:consent:")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static Set<String> extractScopes(JWTClaimsSet claims) {
+        Set<String> scopes = new LinkedHashSet<>();
+        addScopeObj(scopes, claims.getClaim("scope"));
+        addScopeObj(scopes, claims.getClaim("scp"));
+        return Set.copyOf(scopes);
+    }
+
+    private static void addScopeObj(Set<String> out, Object raw) {
+        if (raw instanceof Collection<?> col) {
+            for (Object item : col) {
+                if (item != null && !String.valueOf(item).isBlank()) {
+                    out.add(String.valueOf(item).trim());
+                }
+            }
+        } else if (raw != null) {
+            for (String token : String.valueOf(raw).trim().split("\\s+")) {
+                if (!token.isBlank()) {
+                    out.add(token);
+                }
+            }
+        }
     }
 
     private JWTClaimsSet parseAndVerify(String token) {
@@ -211,10 +285,12 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
             res.setHeader(HttpHeaders.WWW_AUTHENTICATE,
                     "Bearer realm=\"evpnc-consent\", error=\"invalid_token\"");
         }
+        String rawCorr = req.getHeader(TenantRequestResolver.HEADER_CORRELATION_ID);
+        String corrId = (rawCorr != null && !rawCorr.isBlank()) ? rawCorr.trim() : UUID.randomUUID().toString();
         String slug = code.toLowerCase(Locale.ROOT).replace('_', '-');
         ApiProblemResponse body = new ApiProblemResponse(
                 "https://errors.evpnc.example/" + slug, status.getReasonPhrase(), status.value(),
-                code, detail, req.getRequestURI(), null, clock.instant(), List.of());
+                code, detail, req.getRequestURI(), corrId, clock.instant(), List.of());
         res.setStatus(status.value());
         res.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
         res.getWriter().write(objectMapper.writeValueAsString(body));
