@@ -1,10 +1,13 @@
 package com.evpnc.consent.registry.tenancy;
 
 import com.evpnc.consent.registry.security.BearerJwtAuthFilter;
+import com.evpnc.consent.registry.shared.DomainException;
+import com.evpnc.consent.registry.shared.ErrorKind;
 import com.nimbusds.jwt.JWTClaimsSet;
 import jakarta.servlet.http.HttpServletRequest;
 import java.text.ParseException;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
@@ -13,8 +16,8 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
 /**
- * Extracts and validates tenant scope and caller principal metadata, binding verified
- * Bearer JWT claims when present so self-asserted role headers cannot escalate privilege.
+ * Extracts and validates tenant scope and caller principal metadata, strictly deriving
+ * identity and role from verified Bearer JWT claims whenever authenticated.
  */
 @Component
 public class TenantRequestResolver {
@@ -34,30 +37,51 @@ public class TenantRequestResolver {
     }
 
     public TenantRequestScope resolve(HttpHeaders headers) {
-        JWTClaimsSet verifiedClaims = verifiedJwtClaims();
+        HttpServletRequest servletRequest = currentRequest();
+        JWTClaimsSet verifiedClaims = verifiedJwtClaims(servletRequest);
+
         String rawTenantId = headers.getFirst(HEADER_TENANT_ID);
         if ((rawTenantId == null || rawTenantId.isBlank()) && verifiedClaims != null) {
             rawTenantId = stringClaim(verifiedClaims, "tenant_id");
         }
         TenantId tenantId = tenantScopeService.resolveAndValidateTenant(rawTenantId);
 
-        String rawPrincipalId = headers.getFirst(HEADER_PRINCIPAL_ID);
-        String rawPrincipalTenantId = headers.getFirst(HEADER_PRINCIPAL_TENANT_ID);
-        String rawPrincipalRole = headers.getFirst(HEADER_PRINCIPAL_ROLE);
+        String rawPrincipalId;
+        String rawPrincipalTenantId;
+        String rawPrincipalRole;
 
         if (verifiedClaims != null) {
             String jwtSub = verifiedClaims.getSubject();
-            if (jwtSub != null && !jwtSub.isBlank()) {
-                rawPrincipalId = jwtSub.trim();
+            if (jwtSub == null || jwtSub.isBlank()) {
+                throw new DomainException(
+                        ErrorKind.UNAUTHORIZED,
+                        "PRINCIPAL_ID_MISSING",
+                        "Verified Bearer JWT subject (sub) claim is required");
             }
+            rawPrincipalId = jwtSub.trim();
             String jwtTenant = stringClaim(verifiedClaims, "tenant_id");
-            if (jwtTenant != null && !jwtTenant.isBlank()) {
-                rawPrincipalTenantId = jwtTenant.trim();
+            if (jwtTenant == null || jwtTenant.isBlank()) {
+                throw new DomainException(
+                        ErrorKind.FORBIDDEN,
+                        "TENANT_MISMATCH",
+                        "Verified Bearer JWT tenant_id claim is required");
             }
+            rawPrincipalTenantId = jwtTenant.trim();
             String jwtRole = firstNonBlankClaim(verifiedClaims, "principal_role", "role");
             if (jwtRole != null) {
                 rawPrincipalRole = jwtRole;
+            } else if (allowsInternalOperatorHeaderDelegation(servletRequest, verifiedClaims)) {
+                String hdrRole = headers.getFirst(HEADER_PRINCIPAL_ROLE);
+                rawPrincipalRole = (hdrRole != null && !hdrRole.isBlank())
+                        ? hdrRole.trim()
+                        : PrincipalRole.EMSP_SERVICE.name();
+            } else {
+                rawPrincipalRole = PrincipalRole.DRIVER.name();
             }
+        } else {
+            rawPrincipalId = headers.getFirst(HEADER_PRINCIPAL_ID);
+            rawPrincipalTenantId = headers.getFirst(HEADER_PRINCIPAL_TENANT_ID);
+            rawPrincipalRole = headers.getFirst(HEADER_PRINCIPAL_ROLE);
         }
 
         PrincipalContext principal = tenantScopeService.validatePrincipal(
@@ -75,7 +99,7 @@ public class TenantRequestResolver {
     }
 
     public TenantId resolveTenantOnlyAllowingSuspended(HttpHeaders headers) {
-        JWTClaimsSet verifiedClaims = verifiedJwtClaims();
+        JWTClaimsSet verifiedClaims = verifiedJwtClaims(currentRequest());
         String rawTenant = headers.getFirst(HEADER_TENANT_ID);
         if ((rawTenant == null || rawTenant.isBlank()) && verifiedClaims != null) {
             rawTenant = stringClaim(verifiedClaims, "tenant_id");
@@ -83,16 +107,32 @@ public class TenantRequestResolver {
         return TenantId.of(rawTenant);
     }
 
-    private static JWTClaimsSet verifiedJwtClaims() {
-        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
-        if (attrs instanceof ServletRequestAttributes servletAttrs) {
-            HttpServletRequest req = servletAttrs.getRequest();
-            Object attr = req.getAttribute(BearerJwtAuthFilter.ATTR_VERIFIED_CLAIMS);
-            if (attr instanceof JWTClaimsSet claims) {
-                return claims;
-            }
+    private static boolean allowsInternalOperatorHeaderDelegation(
+            HttpServletRequest req, JWTClaimsSet verifiedClaims) {
+        String uri = req == null ? "" : req.getRequestURI();
+        if (uri == null
+                || uri.startsWith("/api/v1/dashboard") || uri.startsWith("/v1/dashboard")
+                || uri.startsWith("/api/v1/metrics") || uri.startsWith("/v1/metrics")
+                || uri.startsWith("/api/v1/telemetry/") || uri.startsWith("/v1/telemetry/")
+                || uri.startsWith("/api/v1/driver/") || uri.startsWith("/v1/driver/")
+                || uri.startsWith("/api/v1/propagation") || uri.startsWith("/v1/propagation")) {
+            return false;
         }
-        return null;
+        Set<String> scopes = BearerJwtAuthFilter.extractScopes(verifiedClaims);
+        return scopes.contains("consent:projections:write");
+    }
+
+    private static HttpServletRequest currentRequest() {
+        RequestAttributes attrs = RequestContextHolder.getRequestAttributes();
+        return (attrs instanceof ServletRequestAttributes servletAttrs) ? servletAttrs.getRequest() : null;
+    }
+
+    private static JWTClaimsSet verifiedJwtClaims(HttpServletRequest req) {
+        if (req == null) {
+            return null;
+        }
+        Object attr = req.getAttribute(BearerJwtAuthFilter.ATTR_VERIFIED_CLAIMS);
+        return (attr instanceof JWTClaimsSet claims) ? claims : null;
     }
 
     private static String firstNonBlankClaim(JWTClaimsSet claims, String primary, String fallback) {

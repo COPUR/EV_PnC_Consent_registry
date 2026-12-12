@@ -1,5 +1,7 @@
 package com.evpnc.consent.registry.dashboard.infrastructure;
 
+import com.evpnc.consent.registry.dashboard.application.DashboardModels.TelemetrySnapshot;
+import com.evpnc.consent.registry.dashboard.application.TelemetrySnapshotPort;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,7 +21,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
-public class DashboardTelemetryTracker extends OncePerRequestFilter {
+public class DashboardTelemetryTracker extends OncePerRequestFilter implements TelemetrySnapshotPort {
 
     private static final int MAX_LATENCY_SAMPLES = 512;
 
@@ -58,6 +60,7 @@ public class DashboardTelemetryTracker extends OncePerRequestFilter {
         }
     }
 
+    @Override
     public TelemetrySnapshot snapshot() {
         long total = totalRequests.get();
         long failed = failedRequests.get();
@@ -96,14 +99,5 @@ public class DashboardTelemetryTracker extends OncePerRequestFilter {
 
     private static double roundTwoDecimals(double value) {
         return Math.round(value * 100.0d) / 100.0d;
-    }
-
-    public record TelemetrySnapshot(
-            double availabilityPct,
-            double latencyP95Ms,
-            double latencyP99Ms,
-            double errorRatePct,
-            long totalRequests,
-            long failedRequests) {
     }
 }

@@ -200,7 +200,7 @@
               <h2 id="consents-heading" class="section-title">Driver Consent Grants &amp; Receipts</h2>
               <span id="grants-count-badge" class="status-badge" data-variant="neutral">0 grants</span>
             </div>
-            <div id="grants-table-wrap" class="table-wrap">
+            <div id="grants-table-wrap" tabindex="0" role="region" aria-label="Driver Consent Grants table" class="table-wrap">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -293,8 +293,9 @@
         <label for="revoke-reason-select" class="field-label">Revocation Reason</label>
         <select id="revoke-reason-select" class="select-control">
           <option value="USER_WITHDREW_CONSENT">USER_WITHDREW_CONSENT</option>
-          <option value="ADMIN_REVOCATION">ADMIN_REVOCATION</option>
-          <option value="LEGAL_BASIS_ENDED">LEGAL_BASIS_ENDED</option>
+          <option value="DPO_ORDER">DPO_ORDER</option>
+          <option value="UPSTREAM_EDEVLET_REVOKED">UPSTREAM_EDEVLET_REVOKED</option>
+          <option value="VEHICLE_SOLD">VEHICLE_SOLD</option>
         </select>
       </div>
       <div class="field-group">

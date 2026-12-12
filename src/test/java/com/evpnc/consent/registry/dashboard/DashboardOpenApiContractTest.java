@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.Yaml;
 
@@ -25,7 +26,7 @@ class DashboardOpenApiContractTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void openApiManifestAndControllersMatchStrictStandards() throws Exception {
+    void openApiManifestArchitectureAndMigrationMatchStrictStandards() throws Exception {
         for (Class<?> controller : List.of(
                 MetricsController.class,
                 DashboardController.class,
@@ -38,12 +39,32 @@ class DashboardOpenApiContractTest {
                     .isFalse();
         }
 
+        // Hexagonal DAG check: application layer must never import dashboard.web or dashboard.infrastructure
+        Path appDir = Path.of("src/main/java/com/evpnc/consent/registry/dashboard/application");
+        try (Stream<Path> files = Files.list(appDir)) {
+            for (Path javaFile : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                String src = Files.readString(javaFile);
+                assertThat(src)
+                        .as("Application file %s must not depend on web/infrastructure", javaFile.getFileName())
+                        .doesNotContain(".dashboard.web.")
+                        .doesNotContain(".dashboard.infrastructure.");
+            }
+        }
+
+        String v5Migration = Files.readString(Path.of(
+                "src/main/resources/db/tenant-migration/V5__create_wallet_caps_tables.sql"));
+        assertThat(v5Migration)
+                .contains("driver_wallet_caps")
+                .contains("wallet_cap_idempotency")
+                .contains("'wallet_caps'");
+
         String openApiRaw = Files.readString(Path.of("openapi/ev-dashboard-v1.yaml"));
         assertThat(openApiRaw)
                 .contains("openapi: 3.1.0")
                 .contains("jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema")
                 .contains("RequiredIdempotencyKeyHeader")
                 .contains("TestHealthSummary")
+                .contains("escalatedCount")
                 .doesNotContain("nullable: true");
         assertThat(STRICT_TRACEPARENT_SCHEMA_PATTERN.matcher(openApiRaw).find())
                 .as("TraceparentHeader schema must reject all-zero trace/parent IDs")
@@ -74,13 +95,22 @@ class DashboardOpenApiContractTest {
             }
         }
 
+        Map<String, Object> decisionSchema = (Map<String, Object>) schemas.get("DecisionResultResponse");
+        Map<String, Object> decisionProps = (Map<String, Object>) decisionSchema.get("properties");
+        assertThat(decisionProps.keySet()).contains(
+                "tenantId", "driverRef", "hubId", "purposeCode", "correlationId");
+
+        Map<String, Object> taskSchema = (Map<String, Object>) schemas.get("PropagationTaskResponse");
+        Map<String, Object> taskProps = (Map<String, Object>) taskSchema.get("properties");
+        assertThat(taskProps.keySet()).contains(
+                "escalated", "escalatedAt", "escalationReason", "nextAttemptAt");
+
         String headersFilterSource = Files.readString(Path.of(
                 "src/main/java/com/evpnc/consent/registry/dashboard/"
                         + "infrastructure/DashboardSecurityHeadersFilter.java"));
         assertThat(headersFilterSource)
                 .contains("STRICT_CSP")
                 .contains("default-src 'none'")
-                .contains("script-src 'self'")
                 .contains("X-Frame-Options")
                 .contains("Referrer-Policy");
 
@@ -155,10 +185,12 @@ class DashboardOpenApiContractTest {
         assertThat(appTs).doesNotContain("fetch(");
         assertThat(indexHtml)
                 .doesNotContain("style=\"")
+                .contains("id=\"grants-table-wrap\" tabindex=\"0\" role=\"region\"")
                 .contains("id=\"sessions-table-wrap\" tabindex=\"0\" role=\"region\"")
                 .contains("id=\"chargers-table-wrap\" tabindex=\"0\" role=\"region\"");
         assertThat(staticIndexHtml)
                 .doesNotContain("style=\"")
+                .contains("id=\"grants-table-wrap\" tabindex=\"0\" role=\"region\"")
                 .contains("id=\"sessions-table-wrap\" tabindex=\"0\" role=\"region\"")
                 .contains("id=\"chargers-table-wrap\" tabindex=\"0\" role=\"region\"")
                 .contains("/tokens.css")

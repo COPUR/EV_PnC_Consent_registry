@@ -6,10 +6,11 @@ import { expect, test, type Page } from "@playwright/test";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EVIDENCE_DIR = path.resolve(__dirname, "../../docs/evidence/con-41");
 const BEARER_JWT = process.env.CON_E2E_BEARER_JWT ?? "";
+const DRIVER_JWT = process.env.CON_E2E_DRIVER_JWT ?? "";
 
-async function connectSession(page: Page): Promise<void> {
-  expect(BEARER_JWT.length, "CON_E2E_BEARER_JWT must be populated by playwright.config.ts").toBeGreaterThan(20);
-  await page.locator("#session-token-input").fill(BEARER_JWT);
+async function connectSession(page: Page, token = BEARER_JWT): Promise<void> {
+  expect(token.length, "E2E Bearer JWT must be populated by playwright.config.ts").toBeGreaterThan(20);
+  await page.locator("#session-token-input").fill(token);
   await page.locator("#connect-session-btn").click();
   await expect(page.locator("#badge-auth-status")).toHaveText("SESSION ACTIVE");
   await expect(page.locator("#kpi-grid .kpi-card")).toHaveCount(5);
@@ -115,16 +116,22 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
     await assertAxeWcag22AA(page, "desktop-1280-dark");
     await page.screenshot({ path: path.join(EVIDENCE_DIR, "desktop-1280-dark.png"), fullPage: true });
 
-    // Wide 1440px & Tablet 768px overflow + axe WCAG 2.2 AA check (Light & Dark)
+    // Wide 1440px & Tablet 768px overflow, touch targets, and axe WCAG 2.2 AA check (Light & Dark)
     await page.setViewportSize({ width: 1440, height: 900 });
     await assertNoHorizontalOverflow(page, 1440);
+    await assertTouchTargetsAtLeast44(page);
     await assertAxeWcag22AA(page, "desktop-1440-dark");
-    await page.setViewportSize({ width: 768, height: 1024 });
-    await assertNoHorizontalOverflow(page, 768);
-    await assertAxeWcag22AA(page, "tablet-768-dark");
     await themeToggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await assertAxeWcag22AA(page, "desktop-1440-light");
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertNoHorizontalOverflow(page, 768);
+    await assertTouchTargetsAtLeast44(page);
     await assertAxeWcag22AA(page, "tablet-768-light");
+    await themeToggle.click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await assertNoHorizontalOverflow(page, 768);
+    await assertAxeWcag22AA(page, "tablet-768-dark");
 
     // Return to 1280px & verify interactive wallet cap update + ISO receipt modal + Escape close
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -141,6 +148,14 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
   });
 
   test("mobile 360px card layout, bottom nav, touch targets >= 44px, dark/light & axe AA", async ({ page }) => {
+    const mobileErrors: string[] = [];
+    page.on("pageerror", (err) => mobileErrors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        mobileErrors.push(`console.error: ${msg.text()}`);
+      }
+    });
+
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto("/");
 
@@ -169,11 +184,31 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
     await assertAxeWcag22AA(page, "mobile-360-dark");
     await page.screenshot({ path: path.join(EVIDENCE_DIR, "mobile-360-dark.png"), fullPage: true });
 
-    // Open HITL Revoke drawer on mobile & confirm Escape closes cleanly
+    // Open HITL Revoke drawer on mobile & confirm Escape closes cleanly, then submit REVOKE in operator flow
     await page.locator("#grants-card-list .btn-revoke:not([disabled])").first().click();
     await expect(page.locator("#revoke-drawer")).toBeVisible();
     await assertNoHorizontalOverflow(page, 360);
     await page.keyboard.press("Escape");
     await expect(page.locator("#revoke-drawer")).toBeHidden();
+    await page.locator("#grants-card-list .btn-revoke:not([disabled])").first().click();
+    await page.locator("#revoke-confirm-input").fill("REVOKE");
+    await page.locator("#revoke-confirm-btn").click();
+    await expect(page.locator("#revoke-drawer")).toBeHidden();
+    await expect(page.locator("#kpi-grid .kpi-card").first()).toContainText("8 active grants");
+    expect(mobileErrors, "Zero mobile browser console/page/CSP errors permitted").toEqual([]);
+  });
+
+  test("driver JWT login degrades operator panels cleanly without errors", async ({ page }) => {
+    const driverErrors: string[] = [];
+    page.on("pageerror", (err) => driverErrors.push(`pageerror: ${err.message}`));
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await connectSession(page, DRIVER_JWT);
+    await expect(page.locator("#view-mode-select")).toHaveValue("driver");
+    await expect(page.locator("#section-wallet-caps")).toBeVisible();
+    await expect(page.locator("#section-ops")).toBeHidden();
+    await expect(page.locator("#error-banner")).toBeHidden();
+    expect(driverErrors).toEqual([]);
   });
 });

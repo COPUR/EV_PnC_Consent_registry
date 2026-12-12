@@ -1,7 +1,7 @@
 package com.evpnc.consent.registry.dashboard.web;
 
+import com.evpnc.consent.registry.dashboard.application.DashboardModels.OperationalMetricsResponse;
 import com.evpnc.consent.registry.dashboard.application.DashboardReadModelService;
-import com.evpnc.consent.registry.dashboard.web.DashboardDtos.OperationalMetricsResponse;
 import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
 import com.evpnc.consent.registry.tenancy.TenantRequestScope;
 import java.util.Objects;
@@ -36,6 +36,6 @@ public class MetricsController {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         return ResponseEntity.ok()
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
-                .body(readModelService.getOperationalMetrics(scope.tenantId()));
+                .body(readModelService.getOperationalMetrics(scope.tenantId(), scope.principal()));
     }
 }

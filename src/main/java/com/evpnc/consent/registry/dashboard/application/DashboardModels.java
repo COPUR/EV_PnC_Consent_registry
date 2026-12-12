@@ -1,15 +1,24 @@
-package com.evpnc.consent.registry.dashboard.web;
+package com.evpnc.consent.registry.dashboard.application;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
 /**
- * Strictly typed Java records matching the OpenAPI 3.1.0 schemas for CON-41 dashboard and telemetry.
+ * Application-layer records matching the OpenAPI 3.1.0 contracts for CON-41 dashboard and telemetry.
  */
-public final class DashboardDtos {
+public final class DashboardModels {
 
-    private DashboardDtos() {
+    private DashboardModels() {
+    }
+
+    public record TelemetrySnapshot(
+            double availabilityPct,
+            double latencyP95Ms,
+            double latencyP99Ms,
+            double errorRatePct,
+            long totalRequests,
+            long failedRequests) {
     }
 
     public record JobOutcomesSummary(
@@ -155,8 +164,8 @@ public final class DashboardDtos {
             String driverRef,
             String emaId,
             String currency,
-            double perSessionCapAed,
-            double monthlyCapAed,
+            BigDecimal perSessionCapAed,
+            BigDecimal monthlyCapAed,
             boolean autoChargeEnabled,
             int version,
             Instant updatedAt) {

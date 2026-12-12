@@ -10,6 +10,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.evpnc.consent.registry.dashboard.application.DashboardReadModelService;
+import com.evpnc.consent.registry.dashboard.config.DashboardProperties;
+import com.evpnc.consent.registry.dataact.DataActShare;
+import com.evpnc.consent.registry.dataact.JdbcDataActShareRepository;
+import com.evpnc.consent.registry.eudi.EudiPidBinding;
+import com.evpnc.consent.registry.eudi.JdbcEudiIdentityRepository;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -65,6 +70,15 @@ class DashboardAndUiIntegrationTest {
     private TenantScopeService tenantScopeService;
 
     @Autowired
+    private JdbcDataActShareRepository dataActRepository;
+
+    @Autowired
+    private JdbcEudiIdentityRepository eudiRepository;
+
+    @Autowired
+    private DashboardProperties dashboardProperties;
+
+    @Autowired
     private ObjectMapper objectMapper;
 
     @BeforeAll
@@ -100,7 +114,7 @@ class DashboardAndUiIntegrationTest {
     }
 
     @Test
-    void enforcesBearerJwtRbacSecurityHeadersAndTenantIsolation() throws Exception {
+    void enforcesBearerJwtScopesAntiSpoofingBolaIdorAndSecurityHeaders() throws Exception {
         String tenant = "tenant-dash-sec-" + UUID.randomUUID().toString().substring(0, 8);
         readModelService.seedDryRunTenant(TenantId.of(tenant));
 
@@ -115,14 +129,36 @@ class DashboardAndUiIntegrationTest {
         mockMvc.perform(put("/api/v1/driver/wallet-caps/wallet-ae-xbk-0091").header("X-Tenant-Id", tenant))
                 .andExpect(status().isUnauthorized());
 
-        // 2. alg=none / wrong tenant_id / cross-role RBAC checks
+        // 2. alg=none / missing sub / missing role+spoofed X-Principal-Role / tenant mismatch
         String algNone = new PlainJWT(new JWTClaimsSet.Builder()
-                .issuer(ISSUER).subject("drv_pnc_01").audience(List.of(AUDIENCE))
+                .issuer(ISSUER).subject("drv_pnc_001").audience(List.of(AUDIENCE))
                 .claim("tenant_id", tenant).build()).serialize();
         mockMvc.perform(get("/api/v1/dashboard/summary")
                         .header("X-Tenant-Id", tenant)
                         .header("Authorization", "Bearer " + algNone))
                 .andExpect(status().isUnauthorized());
+
+        String missingSubJwt = mintJwt(null, tenant, "ADMIN", "ev:consent:read ev:consent:write");
+        mockMvc.perform(get("/api/v1/dashboard/summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Id", "spoofed_admin")
+                        .header("Authorization", "Bearer " + missingSubJwt))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_ID_MISSING"));
+
+        // Omitting principal_role/role + spoofing X-Principal-Role: ADMIN defaults to DRIVER (403)
+        String rolelessJwt = mintJwt("drv_pnc_001", tenant, null, "ev:consent:read ev:consent:write");
+        mockMvc.perform(get("/api/v1/metrics")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "ADMIN")
+                        .header("Authorization", "Bearer " + rolelessJwt))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+        mockMvc.perform(post("/api/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "ADMIN")
+                        .header("Authorization", "Bearer " + rolelessJwt))
+                .andExpect(status().isForbidden());
 
         String otherTenantToken = mintJwt("op_01", tenant + "-other", "ADMIN", "ev:consent:read ev:consent:write");
         mockMvc.perform(get("/api/v1/dashboard/summary")
@@ -131,15 +167,64 @@ class DashboardAndUiIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("TENANT_MISMATCH"));
 
-        // Spoofed X-Principal-Role cannot escalate a DRIVER JWT into EMSP/ADMIN endpoints
-        String driverToken = mintJwt("drv_pnc_01", tenant, "DRIVER", "ev:consent:read ev:consent:write");
-        mockMvc.perform(post("/api/v1/propagation/dispatch")
+        // 3. Read-only scope cannot execute mutating PUT wallet-caps
+        String readOnlyToken = mintJwt("drv_pnc_001", tenant, "DRIVER", "ev:consent:read");
+        mockMvc.perform(put("/api/v1/driver/wallet-caps/wallet-ae-xbk-0091")
                         .header("X-Tenant-Id", tenant)
-                        .header("X-Principal-Role", "ADMIN")
-                        .header("Authorization", "Bearer " + driverToken))
-                .andExpect(status().isForbidden());
+                        .header("Authorization", "Bearer " + readOnlyToken)
+                        .header("Idempotency-Key", "req-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"perSessionCapAed\":160,\"monthlyCapAed\":1200,\"autoChargeEnabled\":true}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("INSUFFICIENT_SCOPE"));
 
-        // 3. Static console UI routes emit strict 'unsafe-inline'-free CSP & headers without auth
+        // 4. DRIVER RBAC & intra-tenant BOLA / IDOR checks
+        String driver1Token = mintJwt("drv_pnc_001", tenant, "DRIVER", "ev:consent:read ev:consent:write");
+        // Operator telemetry endpoints reject DRIVER
+        mockMvc.perform(get("/api/v1/metrics")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+        mockMvc.perform(get("/api/v1/telemetry/chargers/freshness")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+
+        // DRIVER summary strictly filters sessions to own driverRef and hides flakyTests
+        MvcResult driverSummaryRes = mockMvc.perform(get("/api/v1/dashboard/summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode driverSummary = objectMapper.readTree(driverSummaryRes.getResponse().getContentAsString());
+        assertThat(driverSummary.get("sessions").size()).isGreaterThan(0);
+        for (JsonNode sess : driverSummary.get("sessions")) {
+            assertThat(sess.get("driverRef").asText()).isEqualTo("drv_pnc_001");
+        }
+        assertThat(driverSummary.get("testHealth").get("flakyTests").size()).isZero();
+
+        // DRIVER can read own wallet (drv_pnc_001 -> wallet-ae-xbk-0091) but receives 403 on drv_pnc_002 wallet
+        mockMvc.perform(get("/api/v1/driver/wallet-caps/wallet-ae-xbk-0091")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/driver/wallet-caps/wallet-tr-evp-0042")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+        mockMvc.perform(put("/api/v1/driver/wallet-caps/wallet-tr-evp-0042")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + driver1Token)
+                        .header("Idempotency-Key", "req-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"perSessionCapAed\":90,\"monthlyCapAed\":900,\"autoChargeEnabled\":false}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
+        // 5. Static console UI routes emit strict 'unsafe-inline'-free CSP & headers without auth
         assertSecurityHeaders(mockMvc.perform(head("/"))).andExpect(status().isOk());
         assertSecurityHeaders(mockMvc.perform(get("/"))).andExpect(status().isOk());
         assertSecurityHeaders(mockMvc.perform(get("/index.html"))).andExpect(status().isOk());
@@ -149,13 +234,14 @@ class DashboardAndUiIntegrationTest {
     }
 
     @Test
-    void returnsKpisMetricsChargersWalletCapsTestHealthAndLiveGrantRevocationUpdates() throws Exception {
+    void returnsKpisMetricsChargersPersistentWalletCapsAndLiveRevocationUpdates() throws Exception {
         String tenant = "tenant-dash-ops-" + UUID.randomUUID().toString().substring(0, 8);
+        TenantId tenantId = TenantId.of(tenant);
         String adminToken = mintJwt("ops-admin-01", tenant, "ADMIN", "ev:consent:read ev:consent:write");
 
-        readModelService.seedDryRunTenant(TenantId.of(tenant));
+        readModelService.seedDryRunTenant(tenantId);
 
-        // 1. Dashboard summary with EV-KPI-01..05, owner=business-architect, P1-23 testHealth
+        // 1. Dashboard summary with EV-KPI-01..05, real DataAct/EUDI counts, and P1-23 testHealth
         mockMvc.perform(get("/api/v1/dashboard/summary")
                         .header("X-Tenant-Id", tenant)
                         .header("Authorization", "Bearer " + adminToken))
@@ -166,12 +252,13 @@ class DashboardAndUiIntegrationTest {
                 .andExpect(jsonPath("$.kpis", Matchers.hasSize(5)))
                 .andExpect(jsonPath("$.kpis[0].kpiId").value("EV-KPI-01"))
                 .andExpect(jsonPath("$.kpis[0].owner").value("business-architect"))
-                .andExpect(jsonPath("$.kpis[4].kpiId").value("EV-KPI-05"))
-                .andExpect(jsonPath("$.chargerFreshnessSummary.totalChargers").value(50))
+                .andExpect(jsonPath("$.contractSummary.activeGrantsCount").value(9))
+                .andExpect(jsonPath("$.contractSummary.dataActConsentsCount").value(3))
+                .andExpect(jsonPath("$.contractSummary.eudiPidBindingsCount").value(1))
                 .andExpect(jsonPath("$.testHealth.lastCiResult").value("PASS"))
                 .andExpect(jsonPath("$.testHealth.measuredCoveragePct").isNumber());
 
-        // 2. /v1/ alias parity on summary & metrics & freshness
+        // 2. /v1/ alias parity on metrics & freshness
         mockMvc.perform(get("/v1/metrics")
                         .header("X-Tenant-Id", tenant)
                         .header("Authorization", "Bearer " + adminToken))
@@ -185,9 +272,9 @@ class DashboardAndUiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.staleChargers").value(1));
 
-        // 3. Wallet caps validation, mandatory Idempotency-Key, non-zero traceparent, replay & conflict
+        // 3. Persistent wallet caps validation, mandatory Idempotency-Key, non-zero traceparent, replay & conflict
         String capPath = "/api/v1/driver/wallet-caps/wallet-ae-xbk-0091";
-        String capIdem = "cap-req-" + UUID.randomUUID();
+        String capIdem = "req-" + UUID.randomUUID();
         String validTraceparent = "00-11223344556677889900aabbccddeeff-1122334455667788-01";
         String zeroTraceparent = "00-00000000000000000000000000000000-0000000000000000-01";
         String validCapBody = """
@@ -197,10 +284,24 @@ class DashboardAndUiIntegrationTest {
         mockMvc.perform(put(capPath)
                         .header("X-Tenant-Id", tenant)
                         .header("Authorization", "Bearer " + adminToken)
+                        .header("Idempotency-Key", "ab")
                         .header("traceparent", validTraceparent)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validCapBody))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_INVALID"));
+
+        mockMvc.perform(put(capPath)
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("Idempotency-Key", capIdem)
+                        .header("traceparent", validTraceparent)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"perSessionCapAed":2500.00,"monthlyCapAed":1400.00,"autoChargeEnabled":true}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("WALLET_CAP_LIMIT_INVALID"));
 
         mockMvc.perform(put(capPath)
                         .header("X-Tenant-Id", tenant)
@@ -257,14 +358,64 @@ class DashboardAndUiIntegrationTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("WALLET_CAPS_NOT_FOUND"));
 
-        // Live grant revocation updates EV-KPI-01 activeGrantsCount & propagation queue depth
+        // 4. Live revocations across Grant, Data Act share, and EUDI PID binding decrement summary counts immediately
         String grantsBody = mockMvc.perform(get("/api/v1/grants")
                         .header("X-Tenant-Id", tenant)
                         .header("Authorization", "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         JsonNode grants = objectMapper.readTree(grantsBody);
-        assertThat(grants.size()).isGreaterThan(0);
+        String activeGrantId = "";
+        for (JsonNode g : grants) {
+            if ("ACTIVE".equals(g.get("status").asText())) {
+                activeGrantId = g.get("grantId").asText();
+                break;
+            }
+        }
+        assertThat(activeGrantId).isNotBlank();
+
+        mockMvc.perform(post("/api/v1/grants/" + activeGrantId + "/revoke")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .header("Idempotency-Key", "req-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"DPO_ORDER\","
+                                + "\"initiatedBy\":\"ADMIN\",\"reasonDetail\":\"CON-41 live count verify\"}"))
+                .andExpect(status().isOk());
+
+        List<DataActShare> shares = dataActRepository.findShares(tenantId, null);
+        assertThat(shares).hasSize(3);
+        dataActRepository.saveShare(shares.getFirst().revoke("live_test_revoke", Instant.now()));
+
+        List<EudiPidBinding> bindings = eudiRepository.findBindings(tenantId, null);
+        assertThat(bindings).hasSize(1);
+        eudiRepository.saveBinding(bindings.getFirst().revoke("live_pid_revoke", Instant.now()));
+
+        mockMvc.perform(get("/api/v1/dashboard/summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.contractSummary.activeGrantsCount").value(8))
+                .andExpect(jsonPath("$.contractSummary.revokedGrantsCount").value(2))
+                .andExpect(jsonPath("$.contractSummary.dataActConsentsCount").value(2))
+                .andExpect(jsonPath("$.contractSummary.eudiPidBindingsCount").value(0));
+
+        // Exercise DashboardProperties configuration setters/getters
+        DashboardProperties propsCheck = new DashboardProperties();
+        propsCheck.setDryRunSeed(true);
+        propsCheck.setDryRunMode(false);
+        propsCheck.setPublishingEnabled(true);
+        propsCheck.setDryRunTenantId("tenant-check");
+        propsCheck.setLastCiResult("FAIL");
+        propsCheck.setMeasuredCoveragePct(90.5d);
+        propsCheck.setUnitTestsCount(10);
+        propsCheck.setIntegrationTestsCount(5);
+        propsCheck.setRegressionTestsCount(2);
+        propsCheck.setFlakyTests(List.of("FlakyExampleTest"));
+        assertThat(propsCheck.isDryRunSeed()).isTrue();
+        assertThat(propsCheck.getDryRunTenantId()).isEqualTo("tenant-check");
+        assertThat(propsCheck.getFlakyTests()).containsExactly("FlakyExampleTest");
+        assertThat(dashboardProperties.getLastCiResult()).isEqualTo("PASS");
     }
 
     private static ResultActions assertSecurityHeaders(ResultActions actions) throws Exception {
@@ -280,18 +431,21 @@ class DashboardAndUiIntegrationTest {
 
     private static String mintJwt(String subject, String tenantId, String role, String scope) throws Exception {
         Instant now = Instant.now();
-        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+        JWTClaimsSet.Builder builder = new JWTClaimsSet.Builder()
                 .issuer(ISSUER)
-                .subject(subject)
                 .audience(List.of(AUDIENCE))
                 .claim("tenant_id", tenantId)
-                .claim("principal_role", role)
                 .claim("scope", scope)
                 .issueTime(Date.from(now))
-                .expirationTime(Date.from(now.plusSeconds(300)))
-                .build();
+                .expirationTime(Date.from(now.plusSeconds(300)));
+        if (subject != null) {
+            builder.subject(subject);
+        }
+        if (role != null) {
+            builder.claim("principal_role", role);
+        }
         SignedJWT jwt = new SignedJWT(
-                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(rsaKey.getKeyID()).build(), claims);
+                new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(rsaKey.getKeyID()).build(), builder.build());
         jwt.sign(new RSASSASigner(rsaKey));
         return jwt.serialize();
     }

@@ -503,7 +503,7 @@ export interface components {
         };
         RevokeGrantRequest: {
             /** @enum {string} */
-            reasonCode?: "USER_WITHDREW_CONSENT" | "SAFEGUARD_REVOKED" | "LEGAL_BASIS_ENDED" | "RIGHTS_ERASURE" | "ADMIN_REVOCATION";
+            reasonCode?: "USER_WITHDREW_CONSENT" | "DPO_ORDER" | "UPSTREAM_EDEVLET_REVOKED" | "VEHICLE_SOLD" | "TENANT_TERMINATED";
             initiatedBy?: string;
             reasonDetail?: string;
         };
@@ -629,9 +629,15 @@ export interface components {
         DecisionResultResponse: {
             /** Format: uuid */
             decisionId: string;
+            tenantId: string;
+            driverRef: string;
+            hubId: string;
+            purposeCode: string;
+            requestedDataCategories: string[];
             /** @enum {string} */
             outcome: "PERMIT" | "DENY";
             reasonCode: string;
+            reasonDetail?: string | null;
             failClosed: boolean;
             /** Format: uuid */
             grantId?: string | null;
@@ -640,6 +646,10 @@ export interface components {
             ttlSeconds: number;
             /** Format: date-time */
             evaluatedAt: string;
+            /** Format: date-time */
+            expiresAt?: string | null;
+            policyVersion?: string | null;
+            correlationId?: string | null;
         };
         DecisionAuditRecordResponse: {
             /** Format: uuid */
@@ -694,6 +704,12 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string | null;
             slaBreached: boolean;
+            escalated?: boolean;
+            /** Format: date-time */
+            escalatedAt?: string | null;
+            escalationReason?: string | null;
+            /** Format: date-time */
+            nextAttemptAt?: string | null;
         };
         DispatchPropagationRequest: {
             hubId?: string;
@@ -704,6 +720,7 @@ export interface components {
             deliveredCount: number;
             retryableFailureCount: number;
             deadLetterCount: number;
+            escalatedCount?: number;
             tasks: components["schemas"]["PropagationTaskResponse"][];
         };
         AckPropagationRequest: {
@@ -803,7 +820,7 @@ export interface components {
             code: string;
             detail: string;
             instance: string;
-            correlationId: string;
+            correlationId: string | null;
             /** Format: date-time */
             timestamp: string;
             errors: components["schemas"]["FieldValidationDetail"][];

@@ -1,8 +1,8 @@
 package com.evpnc.consent.registry.dashboard.web;
 
+import com.evpnc.consent.registry.dashboard.application.DashboardModels.DriverWalletCapsResponse;
+import com.evpnc.consent.registry.dashboard.application.DashboardModels.UpdateDriverWalletCapsRequest;
 import com.evpnc.consent.registry.dashboard.application.DashboardReadModelService;
-import com.evpnc.consent.registry.dashboard.web.DashboardDtos.DriverWalletCapsResponse;
-import com.evpnc.consent.registry.dashboard.web.DashboardDtos.UpdateDriverWalletCapsRequest;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Tenant-isolated driver Plug and Charge wallet spend-cap endpoints (EV-J1).
+ * Tenant-isolated and driver-ownership-checked Plug and Charge wallet spend-cap endpoints (EV-J1).
  */
 @RestController
 @RequestMapping({"/api/v1/driver/wallet-caps", "/v1/driver/wallet-caps"})
@@ -47,7 +47,7 @@ public class DriverWalletCapsController {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         return ResponseEntity.ok()
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
-                .body(readModelService.getWalletCaps(scope.tenantId(), walletId));
+                .body(readModelService.getWalletCaps(scope.tenantId(), scope.principal(), walletId));
     }
 
     @PutMapping("/{walletId}")
@@ -65,7 +65,7 @@ public class DriverWalletCapsController {
         }
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         DriverWalletCapsResponse updated = readModelService.updateWalletCaps(
-                scope.tenantId(), walletId, request, idempotencyKey);
+                scope.tenantId(), scope.principal(), walletId, request, idempotencyKey);
         return ResponseEntity.ok()
                 .eTag("\"v" + updated.version() + "\"")
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())

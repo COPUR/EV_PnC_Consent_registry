@@ -318,6 +318,17 @@ function closeDrawers() {
         lastFocusedElement = null;
     }
 }
+async function optionalOperatorCall(fn) {
+    try {
+        return await fn();
+    }
+    catch (err) {
+        if (err instanceof client_js_1.ApiClientError && err.status === 403) {
+            return undefined;
+        }
+        throw err;
+    }
+}
 async function refreshAllData() {
     hideAlert();
     const health = await client.getHealth();
@@ -327,22 +338,36 @@ async function refreshAllData() {
     }
     const walletId = byId("wallet-id-select").value;
     const [metrics, summary, freshness, walletCaps, grants, tasks] = await Promise.all([
-        client.getOperationalMetrics(),
+        optionalOperatorCall(() => client.getOperationalMetrics()),
         client.getDashboardSummary(),
-        client.getChargerFreshness(),
-        client.getDriverWalletCaps(walletId),
+        optionalOperatorCall(() => client.getChargerFreshness()),
+        optionalOperatorCall(() => client.getDriverWalletCaps(walletId)),
         client.listGrants(),
-        client.listPropagationTasks(),
+        optionalOperatorCall(() => client.listPropagationTasks()),
     ]);
+    if (!metrics && !freshness && !tasks && activeMode === "all") {
+        activeMode = "driver";
+        byId("view-mode-select").value = "driver";
+        applySectionVisibility();
+    }
     const authBadge = byId("badge-auth-status");
     authBadge.textContent = "SESSION ACTIVE";
     authBadge.dataset.variant = "ok";
     renderHealth(health.status, metrics);
     renderKpiCards(summary);
-    renderWalletCaps(walletCaps);
+    if (walletCaps) {
+        renderWalletCaps(walletCaps);
+    }
     renderGrants(grants);
     renderSessions(summary);
-    renderOps(freshness, tasks);
+    if (freshness && tasks) {
+        renderOps(freshness, tasks);
+    }
+    else {
+        byId("ops-summary-line").textContent = "Operator telemetry restricted to EMSP / DPO / ADMIN roles.";
+        byId("chargers-tbody").replaceChildren();
+        byId("chargers-card-list").replaceChildren();
+    }
 }
 function initializeUi() {
     const prefersDark = typeof window !== "undefined" &&
@@ -370,6 +395,16 @@ function initializeUi() {
         btn.addEventListener("click", () => {
             activeNav = btn.dataset.nav ?? "overview";
             applySectionVisibility();
+            const navMap = {
+                overview: "section-kpis",
+                consents: "section-consents",
+                sessions: "section-sessions",
+                ops: "section-ops",
+            };
+            const targetSection = document.getElementById(navMap[activeNav]);
+            if (targetSection && typeof targetSection.scrollIntoView === "function") {
+                targetSection.scrollIntoView({ behavior: "auto", block: "start" });
+            }
         });
     });
     window.addEventListener("resize", () => applySectionVisibility());
@@ -451,6 +486,7 @@ function initializeUi() {
         try {
             await client.revokeGrant(activeRevokeGrantId, {
                 reasonCode: reason,
+                initiatedBy: activeMode === "driver" ? "DATA_SUBJECT" : "ADMIN",
                 reasonDetail: "Driver/Operator console HITL revocation",
             });
             closeDrawers();

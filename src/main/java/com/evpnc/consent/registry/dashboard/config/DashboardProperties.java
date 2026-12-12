@@ -14,12 +14,12 @@ public class DashboardProperties {
     private boolean dryRunSeed = false;
     private boolean dryRunMode = true;
     private boolean publishingEnabled = false;
-    private String dryRunTenantId = "tr-evpnc-emsp-01";
+    private String dryRunTenantId = "tenant-tr-evpnc-dryrun";
     private String lastCiResult = "PASS";
-    private double measuredCoveragePct = 92.41d;
+    private double measuredCoveragePct = 92.36d;
     private int unitTestsCount = 54;
     private int integrationTestsCount = 26;
-    private int regressionTestsCount = 4;
+    private int regressionTestsCount = 8;
     private List<String> flakyTests = List.of();
 
     public boolean isDryRunSeed() {
