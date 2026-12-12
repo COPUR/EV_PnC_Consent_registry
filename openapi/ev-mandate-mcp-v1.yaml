@@ -31,6 +31,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MandateResponse'
+        '400':
+          description: Missing or invalid mandate parameters / past expiresAt / missing Idempotency-Key
+        '403':
+          description: Principal not permitted to act for driverRef
+        '409':
+          description: Idempotency-Key conflict on differing mandate payload
   /v1/mandates/{mandateId}:
     get:
       summary: Retrieve mandate state and cumulative per-vehicle spend
@@ -81,6 +87,12 @@ paths:
       summary: Enable or disable the kill switch for an autonomous EV agent
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: X-Principal-Role
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [ADMIN, DPO]
         - name: agentId
           in: path
           required: true
@@ -99,6 +111,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/KillSwitchResponse'
+        '400':
+          description: Missing required enabled flag
+        '403':
+          description: Forbidden for roles other than ADMIN or DPO
   /v1/mcp/tools:
     get:
       summary: List read-only ASP-registered guarded EV MCP tool definitions
@@ -141,12 +157,16 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/McpInvokeResponse'
+        '400':
+          description: Missing or invalid mandateId, purposeCode, counterpartyId, amountMinor, or Idempotency-Key
         '403':
-          description: Denied by fail-closed mandate, consent, spend-cap, counterparty, or kill-switch gate
+          description: Denied by fail-closed mandate, consent, safeguard, spend-cap, counterparty, or kill-switch gate
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Idempotency-Key conflict on differing invocation payload
 components:
   parameters:
     TenantHeader:

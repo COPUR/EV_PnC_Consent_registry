@@ -95,16 +95,16 @@ public class JdbcMandateRepository {
         });
     }
 
-    public long getPeriodSpent(TenantId tenantId, UUID mandateId, String periodKey) {
-        String key = mandateId + ":" + periodKey;
+    public long getVehiclePeriodSpent(TenantId tenantId, String vehicleId, String periodKey) {
+        String key = "VEH:" + vehicleId + ":" + periodKey;
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> ledgerRepo.findByLedgerKey(key).map(MandateSpendLedgerEntity::spentMinor).orElse(0L));
     }
 
-    public void addPeriodSpent(
+    public void addVehiclePeriodSpent(
             TenantId tenantId, UUID mandateId, String vehicleId, String periodKey, long delta, Instant now) {
         schemaExecutor.executeInTenantSchemaVoid(tenantId, () -> {
-            String key = mandateId + ":" + periodKey;
+            String key = "VEH:" + vehicleId + ":" + periodKey;
             Optional<MandateSpendLedgerEntity> existing = ledgerRepo.findByLedgerKey(key);
             long updated = existing.map(MandateSpendLedgerEntity::spentMinor).orElse(0L) + delta;
             MandateSpendLedgerEntity entity = new MandateSpendLedgerEntity(

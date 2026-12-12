@@ -37,6 +37,7 @@ class McpMandateIntegrationTest {
     @Autowired private MockMvc mockMvc;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private OutboxRepository outboxRepository;
+    @Autowired private JdbcMandateRepository mandateRepository;
 
     @Test
     void enforcesOpenApiContractConsentSpendCapsDryRunIdempotencyRevokeAndKillSwitch() throws Exception {
@@ -80,6 +81,14 @@ class McpMandateIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.vehicleId").value("veh_tr_001"));
 
+        // IDOR check: another DRIVER principal cannot read or invoke
+        mockMvc.perform(get("/v1/mandates/" + mandateId)
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_other"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
         mockMvc.perform(post("/v1/mandates")
                         .header("X-Tenant-Id", tenant)
                         .header("Idempotency-Key", "idem-mnd-1")
@@ -87,6 +96,37 @@ class McpMandateIntegrationTest {
                         .content(mandatePayload))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.mandateId").value(mandateId));
+
+        // Conflicting scopes on same Idempotency-Key returns 409 CONFLICT
+        String widenedPayload = objectMapper.writeValueAsString(Map.of(
+                "agentId", "agent-mcp-01", "driverRef", driver, "vehicleId", "veh_tr_001",
+                "scopes", List.of("ev.charging.preauthorize", "ev.rights.submit"),
+                "perTxCapMinor", 5000, "dailyCapMinor", 8000, "monthlyCapMinor", 20000,
+                "currency", "TRY", "allowedCounterparties", List.of("hubject"),
+                "expiresAt", Instant.now().plusSeconds(3600).toString()));
+        mockMvc.perform(post("/v1/mandates")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-mnd-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(widenedPayload))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_CONFLICT"));
+
+        // Missing required fields yield 400 BAD_REQUEST (not 500 NPE)
+        mockMvc.perform(post("/v1/agents/agent-mcp-01/kill-switch")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "ADMIN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("KILL_SWITCH_ENABLED_MISSING"));
+        mockMvc.perform(post("/v1/mcp/tools/ev.charging.preauthorize/invoke")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-inv-bad-purpose")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mandateId\":\"" + mandateId + "\",\"counterpartyId\":\"hubject\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("PURPOSE_CODE_MISSING"));
 
         // 1. Fail-closed on unconsented counterparty
         mockMvc.perform(post("/v1/mcp/tools/ev.charging.preauthorize/invoke")
@@ -207,14 +247,20 @@ class McpMandateIntegrationTest {
                 List.of(OutboxSupport.PRODUCER_CONSENT_REGISTRY),
                 "ev.consent.decision-logged.v1", List.of(), null, driver, 20);
         assertThat(events).isNotEmpty();
-        JsonNode headers = objectMapper.readTree(events.getFirst().headersJson());
-        JsonNode payload = objectMapper.readTree(events.getFirst().payloadJson());
+        OutboxEvent permittedEvent = events.stream()
+                .filter(e -> "McpToolInvoked".equals(e.eventType())).findFirst().orElseThrow();
+        JsonNode headers = objectMapper.readTree(permittedEvent.headersJson());
+        JsonNode payload = objectMapper.readTree(permittedEvent.payloadJson());
         assertThat(headers.get("mandateid").asString()).startsWith("mnd-");
         assertThat(headers.get("traceparent").asString())
                 .isEqualTo("00-11111111111111111111111111111111-2222222222222222-01");
         assertThat(payload.get("agent.id").asString()).isEqualTo("agent-mcp-01");
         assertThat(payload.get("mandate.id").asString()).isEqualTo(mandateId);
         assertThat(payload.get("consent.id").asString()).isEqualTo(grantId.toString());
+        assertThat(events.stream().filter(e -> "McpToolDenied".equals(e.eventType())).count())
+                .isGreaterThanOrEqualTo(5L);
+        assertThat(mandateRepository.findAuditByTenant(com.evpnc.consent.registry.tenancy.TenantId.of(tenant)))
+                .anyMatch(a -> a.outcome() == McpToolDecisionOutcome.DENIED);
     }
 
     private String invokeBody(String mandateId, String counterpartyId, long amountMinor, boolean dryRun) {

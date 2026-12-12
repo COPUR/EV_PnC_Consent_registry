@@ -38,11 +38,12 @@ public class MandateMcpController {
             @RequestHeader HttpHeaders headers, @RequestBody CreateMandateRequest req) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         MandateAndMcpService.CreateMandateResult res = service.createMandate(
-                scope.tenantId(), headers.getFirst("Idempotency-Key"),
+                scope.tenantId(), scope.principal(), headers.getFirst("Idempotency-Key"),
                 new MandateAndMcpService.CreateCommand(req.agentId(), req.driverRef(), req.vehicleId(), req.scopes(),
                         req.perTxCapMinor(), req.dailyCapMinor(), req.monthlyCapMinor(), req.currency(),
                         req.allowedCounterparties(), req.expiresAt()));
-        MandateAndMcpService.MandateView view = service.getMandate(scope.tenantId(), res.mandate().mandateId());
+        MandateAndMcpService.MandateView view = service.getMandate(
+                scope.tenantId(), scope.principal(), res.mandate().mandateId());
         return ResponseEntity.status(res.created() ? HttpStatus.CREATED : HttpStatus.OK)
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(MandateResponse.from(view));
@@ -51,15 +52,15 @@ public class MandateMcpController {
     @GetMapping({"/v1/mandates/{mandateId}", "/api/v1/mandates/{mandateId}"})
     public MandateResponse getMandate(@RequestHeader HttpHeaders headers, @PathVariable UUID mandateId) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
-        return MandateResponse.from(service.getMandate(scope.tenantId(), mandateId));
+        return MandateResponse.from(service.getMandate(scope.tenantId(), scope.principal(), mandateId));
     }
 
     @PostMapping({"/v1/mandates/{mandateId}/revoke", "/api/v1/mandates/{mandateId}/revoke"})
     public MandateResponse revokeMandate(@RequestHeader HttpHeaders headers, @PathVariable UUID mandateId,
             @RequestBody(required = false) RevokeMandateRequest req) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
-        return MandateResponse.from(
-                service.revokeMandate(scope.tenantId(), mandateId, req == null ? null : req.reason()));
+        return MandateResponse.from(service.revokeMandate(
+                scope.tenantId(), scope.principal(), mandateId, req == null ? null : req.reason()));
     }
 
     @PostMapping({"/v1/agents/{agentId}/kill-switch", "/api/v1/agents/{agentId}/kill-switch"})
@@ -88,9 +89,10 @@ public class MandateMcpController {
             @RequestHeader HttpHeaders headers, @PathVariable String toolName, @RequestBody InvokeToolRequest req) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         MandateAndMcpService.InvokeResult res = service.invokeTool(
-                scope.tenantId(), headers.getFirst("Idempotency-Key"), toolName,
+                scope.tenantId(), scope.principal(), headers.getFirst("Idempotency-Key"), toolName,
                 new MandateAndMcpService.InvokeCommand(
-                        req.mandateId(), req.counterpartyId(), req.purposeCode(), req.amountMinor(), req.dryRun()),
+                        req.mandateId(), req.counterpartyId(), req.purposeCode(),
+                        req.amountMinor() == null ? 0L : req.amountMinor(), Boolean.TRUE.equals(req.dryRun())),
                 scope.correlationId(), headers.getFirst("traceparent"));
         return ResponseEntity.ok()
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
@@ -105,14 +107,14 @@ public class MandateMcpController {
     public record RevokeMandateRequest(String reason) {
     }
 
-    public record KillSwitchRequest(boolean enabled, String reason) {
+    public record KillSwitchRequest(Boolean enabled, String reason) {
     }
 
     public record KillSwitchResponse(String agentId, boolean enabled, String reason, Instant updatedAt) {
     }
 
     public record InvokeToolRequest(
-            UUID mandateId, String counterpartyId, String purposeCode, long amountMinor, boolean dryRun) {
+            UUID mandateId, String counterpartyId, String purposeCode, Long amountMinor, Boolean dryRun) {
     }
 
     public record MandateResponse(UUID mandateId, String tenantId, String agentId, String driverRef, String vehicleId,
