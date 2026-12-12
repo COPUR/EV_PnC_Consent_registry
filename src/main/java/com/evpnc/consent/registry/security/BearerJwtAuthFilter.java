@@ -244,13 +244,6 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
         return uri.startsWith("/api/v1/decisions/") || uri.startsWith("/v1/decisions/");
     }
 
-    private static boolean isDashboardRoute(String uri) {
-        return uri.startsWith("/api/v1/dashboard") || uri.startsWith("/v1/dashboard")
-                || uri.startsWith("/api/v1/metrics") || uri.startsWith("/v1/metrics")
-                || uri.startsWith("/api/v1/telemetry/") || uri.startsWith("/v1/telemetry/")
-                || uri.startsWith("/api/v1/driver/") || uri.startsWith("/v1/driver/");
-    }
-
     public static Set<String> extractScopes(JWTClaimsSet claims) {
         Set<String> scopes = new LinkedHashSet<>();
         addScopeObj(scopes, claims.getClaim("scope"));
