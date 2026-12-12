@@ -160,6 +160,33 @@ class DashboardAndUiIntegrationTest {
                         .header("Authorization", "Bearer " + rolelessJwt))
                 .andExpect(status().isForbidden());
 
+        // Local OIDC issuer operator token (full operator scopes, no principal_role) works for operator & propagation
+        String localOidcOperatorJwt = mintJwt(
+                "operator",
+                tenant,
+                null,
+                "consent:decisions:evaluate consent:grants:write consent:receipts:read consent:projections:write");
+        mockMvc.perform(get("/api/v1/metrics")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("Authorization", "Bearer " + localOidcOperatorJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.availabilityPct").isNumber());
+        mockMvc.perform(get("/api/v1/dashboard/summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + localOidcOperatorJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.kpis").isArray());
+        mockMvc.perform(post("/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("Authorization", "Bearer " + localOidcOperatorJwt))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/v1/propagation/tasks")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Authorization", "Bearer " + localOidcOperatorJwt))
+                .andExpect(status().isOk());
+
         String otherTenantToken = mintJwt("op_01", tenant + "-other", "ADMIN", "ev:consent:read ev:consent:write");
         mockMvc.perform(get("/api/v1/dashboard/summary")
                         .header("X-Tenant-Id", tenant)

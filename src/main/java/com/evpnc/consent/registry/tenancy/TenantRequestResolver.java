@@ -29,6 +29,11 @@ public class TenantRequestResolver {
     public static final String HEADER_PRINCIPAL_TENANT_ID = "X-Principal-Tenant-Id";
     public static final String HEADER_PRINCIPAL_ROLE = "X-Principal-Role";
     public static final String HEADER_CORRELATION_ID = "X-Correlation-Id";
+    private static final Set<String> LOCAL_OIDC_OPERATOR_SCOPES = Set.of(
+            "consent:decisions:evaluate",
+            "consent:grants:write",
+            "consent:receipts:read",
+            "consent:projections:write");
 
     private final TenantScopeService tenantScopeService;
     private final boolean authEnabled;
@@ -86,6 +91,8 @@ public class TenantRequestResolver {
                 rawPrincipalRole = (hdrRole != null && !hdrRole.isBlank())
                         ? hdrRole.trim()
                         : PrincipalRole.EMSP_SERVICE.name();
+            } else if (hasFullLocalOperatorScopes(verifiedClaims)) {
+                rawPrincipalRole = PrincipalRole.EMSP_SERVICE.name();
             } else {
                 rawPrincipalRole = PrincipalRole.DRIVER.name();
             }
@@ -143,6 +150,10 @@ public class TenantRequestResolver {
         }
         Set<String> scopes = BearerJwtAuthFilter.extractScopes(verifiedClaims);
         return scopes.contains("consent:projections:write");
+    }
+
+    private static boolean hasFullLocalOperatorScopes(JWTClaimsSet verifiedClaims) {
+        return BearerJwtAuthFilter.extractScopes(verifiedClaims).containsAll(LOCAL_OIDC_OPERATOR_SCOPES);
     }
 
     private static HttpServletRequest currentRequest() {
