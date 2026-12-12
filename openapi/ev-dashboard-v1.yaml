@@ -1,0 +1,1233 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: EV PnC Consent Registry & Operational Dashboard API
+  version: 1.1.0
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0.html
+  description: |
+    Contract-first OpenAPI 3.1.0 specification for EV Plug and Charge (PnC) Consent Registry,
+    Business KPI Dashboard (CON-41 EV-KPI-01..05), Operational Health Telemetry,
+    Charger Freshness, and Driver Contract-Wallet Spend Caps.
+    Uses pseudonymous driver/vehicle identifiers (ADR-0013) and RFC 9457 Problem Details errors.
+servers:
+  - url: https://api.consent.evpnc.example
+    description: EV PnC Consent Registry API Gateway
+security:
+  - bearerJwt:
+      - ev:consent:read
+paths:
+  /actuator/health:
+    get:
+      operationId: getActuatorHealth
+      tags: [Telemetry]
+      summary: Service liveness and availability probe
+      security: []
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActuatorHealthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/metrics:
+    get:
+      operationId: getOperationalMetrics
+      tags: [Telemetry]
+      summary: Operational health telemetry for HealthStrip (Availability, p95/p99, Error Rate, Queue Depth, Job Outcomes)
+      security:
+        - bearerJwt:
+            - ev:consent:read
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: Operational telemetry snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationalMetricsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/dashboard/summary:
+    get:
+      operationId: getDashboardSummary
+      tags: [Dashboard]
+      summary: Business KPI summary (EV-KPI-01..05), active sessions, tariffs, charger freshness, and loyalty aggregates
+      security:
+        - bearerJwt:
+            - ev:consent:read
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: Business and operational dashboard summary for tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardSummaryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/telemetry/chargers/freshness:
+    get:
+      operationId: getChargerFreshness
+      tags: [Telemetry]
+      summary: Fleet EVSE heartbeat freshness coverage (EV-KPI-04)
+      security:
+        - bearerJwt:
+            - ev:consent:read
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: Fleet EVSE freshness report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChargerFreshnessListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/v1/driver/wallet-caps/{walletId}:
+    get:
+      operationId: getDriverWalletCaps
+      tags: [DriverWalletCaps]
+      summary: Read driver Plug and Charge spend caps (EV-J1)
+      security:
+        - bearerJwt:
+            - ev:consent:read
+      parameters:
+        - $ref: '#/components/parameters/WalletIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: Driver wallet spend cap settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverWalletCapsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateDriverWalletCaps
+      tags: [DriverWalletCaps]
+      summary: Update driver Plug and Charge per-session and monthly spend caps
+      security:
+        - bearerJwt:
+            - ev:consent:write
+      parameters:
+        - $ref: '#/components/parameters/WalletIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/RequiredIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDriverWalletCapsRequest'
+      responses:
+        '200':
+          description: Updated driver wallet spend cap settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverWalletCapsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/grants:
+    get:
+      operationId: listGrants
+      tags: [Grants]
+      summary: List tenant consent grants
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - name: driverRef
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: hubId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Tenant consent grants
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GrantResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      operationId: createGrant
+      tags: [Grants]
+      summary: Create a tenant consent grant
+      security:
+        - bearerJwt:
+            - ev:consent:write
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/OptionalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGrantRequest'
+      responses:
+        '200':
+          description: Idempotent replay of existing grant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantResponse'
+        '201':
+          description: Grant created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/grants/{grantId}:
+    get:
+      operationId: getGrant
+      tags: [Grants]
+      summary: Fetch single consent grant by ID
+      parameters:
+        - $ref: '#/components/parameters/GrantIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Consent grant record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/grants/{grantId}/revoke:
+    post:
+      operationId: revokeGrant
+      tags: [Grants]
+      summary: Revoke a consent grant immediately and enqueue hub propagation
+      security:
+        - bearerJwt:
+            - ev:consent:write
+      parameters:
+        - $ref: '#/components/parameters/GrantIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/OptionalIdempotencyKeyHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeGrantRequest'
+      responses:
+        '200':
+          description: Grant revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GrantResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/grants/{grantId}/receipt:
+    get:
+      operationId: getGrantReceipt
+      tags: [Receipts]
+      summary: Read latest signed ISO/IEC TS 27560 consent receipt
+      parameters:
+        - $ref: '#/components/parameters/GrantIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Latest signed consent receipt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentReceiptResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/decisions/evaluate:
+    post:
+      operationId: evaluateDecision
+      tags: [Decisions]
+      summary: Evaluate fail-closed PDP consent decision
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecisionEvaluateRequest'
+      responses:
+        '200':
+          description: PDP evaluation outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecisionResultResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/decisions/audit:
+    get:
+      operationId: listDecisionAudit
+      tags: [Decisions]
+      summary: List tenant PDP audit records
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Hash-chained decision audit log
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DecisionAuditRecordResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/propagation/tasks:
+    get:
+      operationId: listPropagationTasks
+      tags: [Propagation]
+      summary: List hub revocation propagation tasks
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - name: hubId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [PENDING, FAILED_RETRYABLE, DELIVERED, DEAD_LETTER]
+      responses:
+        '200':
+          description: Revocation propagation task list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PropagationTaskResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/propagation/dispatch:
+    post:
+      operationId: dispatchPropagationTasks
+      tags: [Propagation]
+      summary: Dispatch pending revocation propagation tasks
+      security:
+        - bearerJwt:
+            - ev:consent:write
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DispatchPropagationRequest'
+      responses:
+        '200':
+          description: Dispatch summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DispatchPropagationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/propagation/tasks/{taskId}/ack:
+    post:
+      operationId: acknowledgePropagationTask
+      tags: [Propagation]
+      summary: Acknowledge a delivered revocation propagation task
+      security:
+        - bearerJwt:
+            - ev:consent:write
+      parameters:
+        - $ref: '#/components/parameters/TaskIdPath'
+        - $ref: '#/components/parameters/TenantIdHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AckPropagationRequest'
+      responses:
+        '200':
+          description: Task acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PropagationTaskResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/rights/requests:
+    get:
+      operationId: listRightsRequests
+      tags: [RightsRequests]
+      summary: List KVKK Art. 11 data-subject rights requests
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Rights requests
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RightsRequestResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/safeguards:
+    get:
+      operationId: listSafeguards
+      tags: [Safeguards]
+      summary: List KVKK cross-border transfer safeguards
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Tenant safeguards
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SafeguardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/catalogue/hubs:
+    get:
+      operationId: listCatalogueHubs
+      tags: [Catalogue]
+      summary: List tenant roaming hubs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Roaming hubs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RoamingHubResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/catalogue/purposes:
+    get:
+      operationId: listCataloguePurposes
+      tags: [Catalogue]
+      summary: List tenant processing purposes
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Consent purposes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConsentPurposeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/notices:
+    get:
+      operationId: listNotices
+      tags: [Notices]
+      summary: List published consent notices
+      parameters:
+        - $ref: '#/components/parameters/TenantIdHeader'
+      responses:
+        '200':
+          description: Consent notices
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NoticeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "OAuth2 Bearer JWT carrying verified tenant_id and scope claims (ev:consent:read, ev:consent:write)."
+  parameters:
+    TenantIdHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      description: Tenant isolation boundary identifier
+      schema:
+        type: string
+        minLength: 2
+    CorrelationIdHeader:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Request correlation identifier
+      schema:
+        type: string
+    RequiredIdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Mandatory non-blank idempotency replay protection key
+      schema:
+        type: string
+        minLength: 4
+        maxLength: 128
+        pattern: '.*\S.*'
+    OptionalIdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Optional idempotency replay protection key
+      schema:
+        type: string
+        minLength: 4
+        maxLength: 128
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      description: W3C traceparent header with non-zero trace-id and parent-id
+      schema:
+        type: string
+        pattern: '^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$'
+    WalletIdPath:
+      name: walletId
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 2
+    GrantIdPath:
+      name: grantId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TaskIdPath:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid request parameters or headers
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ApiProblemResponse'
+    Unauthorized:
+      description: Missing or invalid Bearer JWT credentials
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ApiProblemResponse'
+    Forbidden:
+      description: Insufficient scope, tenant claim mismatch, or role denied
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ApiProblemResponse'
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ApiProblemResponse'
+    Conflict:
+      description: Idempotency key conflict or invalid resource state
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ApiProblemResponse'
+  schemas:
+    ActuatorHealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: { type: string }
+    JobOutcomesSummary:
+      type: object
+      additionalProperties: false
+      required: [succeededCount, retryingCount, failedCount, dryRun]
+      properties:
+        succeededCount: { type: integer, minimum: 0 }
+        retryingCount: { type: integer, minimum: 0 }
+        failedCount: { type: integer, minimum: 0 }
+        dryRun: { type: boolean }
+    OperationalMetricsResponse:
+      type: object
+      additionalProperties: false
+      required: [availabilityPct, latencyP95Ms, latencyP99Ms, errorRatePct, totalRequests, failedRequests, propagationQueueDepth, dlqCount, outboxDepth, jobOutcomes, measuredAt]
+      properties:
+        availabilityPct: { type: number }
+        latencyP95Ms: { type: number }
+        latencyP99Ms: { type: number }
+        errorRatePct: { type: number }
+        totalRequests: { type: integer, minimum: 0 }
+        failedRequests: { type: integer, minimum: 0 }
+        propagationQueueDepth: { type: integer, minimum: 0 }
+        dlqCount: { type: integer, minimum: 0 }
+        outboxDepth: { type: integer, minimum: 0 }
+        jobOutcomes:
+          $ref: '#/components/schemas/JobOutcomesSummary'
+        measuredAt: { type: string, format: date-time }
+    KpiMetric:
+      type: object
+      additionalProperties: false
+      required: [kpiId, name, formattedValue, value, unit, deltaPct, targetBand, status, definition, dataSource, owner, updatedAt, dryRun]
+      properties:
+        kpiId: { type: string }
+        name: { type: string }
+        formattedValue: { type: string }
+        value: { type: number }
+        unit: { type: string }
+        deltaPct: { type: number }
+        targetBand: { type: string }
+        status:
+          type: string
+          enum: [OK, WARN, DANGER, INFO, NEUTRAL]
+        definition: { type: string }
+        dataSource: { type: string }
+        owner: { type: string }
+        updatedAt: { type: string, format: date-time }
+        dryRun: { type: boolean }
+    ContractSummary:
+      type: object
+      additionalProperties: false
+      required: [activeContractsCount, activeGrantsCount, revokedGrantsCount, dataActConsentsCount, eudiPidBindingsCount, revocationRatePct]
+      properties:
+        activeContractsCount: { type: integer, minimum: 0 }
+        activeGrantsCount: { type: integer, minimum: 0 }
+        revokedGrantsCount: { type: integer, minimum: 0 }
+        dataActConsentsCount: { type: integer, minimum: 0 }
+        eudiPidBindingsCount: { type: integer, minimum: 0 }
+        revocationRatePct: { type: number }
+    SessionSummary:
+      type: object
+      additionalProperties: false
+      required: [authSuccessRatePct, authPermittedCount, authDeniedCount, sessionsCount24h, cdrsCount24h, cdrCaptureMatchPct]
+      properties:
+        authSuccessRatePct: { type: number }
+        authPermittedCount: { type: integer, minimum: 0 }
+        authDeniedCount: { type: integer, minimum: 0 }
+        sessionsCount24h: { type: integer, minimum: 0 }
+        cdrsCount24h: { type: integer, minimum: 0 }
+        cdrCaptureMatchPct: { type: number }
+    ChargingSession:
+      type: object
+      additionalProperties: false
+      required: [sessionId, evseId, driverRef, hubId, kwhDelivered, tariffAedPerKwh, amountAed, cdrStatus, startedAt]
+      properties:
+        sessionId: { type: string }
+        evseId: { type: string }
+        driverRef: { type: string }
+        hubId: { type: string }
+        kwhDelivered: { type: number }
+        tariffAedPerKwh: { type: number }
+        amountAed: { type: number }
+        cdrStatus:
+          type: string
+          enum: [IN_PROGRESS, VALIDATED, BILLED]
+        startedAt: { type: string, format: date-time }
+    TariffPlan:
+      type: object
+      additionalProperties: false
+      required: [tariffId, cpoId, hubId, pricePerKwhAed, sessionFeeAed, currency, effectiveFrom]
+      properties:
+        tariffId: { type: string }
+        cpoId: { type: string }
+        hubId: { type: string }
+        pricePerKwhAed: { type: number }
+        sessionFeeAed: { type: number }
+        currency: { type: string }
+        effectiveFrom: { type: string, format: date-time }
+    ChargerFreshnessSummary:
+      type: object
+      additionalProperties: false
+      required: [totalChargers, freshChargers, staleChargers, freshnessPct, thresholdSeconds]
+      properties:
+        totalChargers: { type: integer, minimum: 0 }
+        freshChargers: { type: integer, minimum: 0 }
+        staleChargers: { type: integer, minimum: 0 }
+        freshnessPct: { type: number }
+        thresholdSeconds: { type: integer, minimum: 1 }
+    InvoiceLoyaltySummary:
+      type: object
+      additionalProperties: false
+      required: [invoicesCount24h, invoiceAccuracyPct, loyaltyOptInDriversCount, loyaltyPointsRedeemed24h, unconsentedRedemptionsBlocked]
+      properties:
+        invoicesCount24h: { type: integer, minimum: 0 }
+        invoiceAccuracyPct: { type: number }
+        loyaltyOptInDriversCount: { type: integer, minimum: 0 }
+        loyaltyPointsRedeemed24h: { type: integer, minimum: 0 }
+        unconsentedRedemptionsBlocked: { type: integer, minimum: 0 }
+    DashboardSummaryResponse:
+      type: object
+      additionalProperties: false
+      required: [tenantId, dryRun, publishingEnabled, generatedAt, kpis, contractSummary, sessionSummary, sessions, tariffs, chargerFreshnessSummary, invoiceLoyaltySummary, testHealth]
+      properties:
+        tenantId: { type: string }
+        dryRun: { type: boolean }
+        publishingEnabled: { type: boolean }
+        generatedAt: { type: string, format: date-time }
+        kpis:
+          type: array
+          items:
+            $ref: '#/components/schemas/KpiMetric'
+        contractSummary:
+          $ref: '#/components/schemas/ContractSummary'
+        sessionSummary:
+          $ref: '#/components/schemas/SessionSummary'
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChargingSession'
+        tariffs:
+          type: array
+          items:
+            $ref: '#/components/schemas/TariffPlan'
+        chargerFreshnessSummary:
+          $ref: '#/components/schemas/ChargerFreshnessSummary'
+        invoiceLoyaltySummary:
+          $ref: '#/components/schemas/InvoiceLoyaltySummary'
+        testHealth:
+          $ref: '#/components/schemas/TestHealthSummary'
+    TestHealthSummary:
+      type: object
+      additionalProperties: false
+      required: [lastCiResult, measuredCoveragePct, unitTestsCount, integrationTestsCount, regressionTestsCount, flakyTests, owner]
+      properties:
+        lastCiResult:
+          type: string
+          enum: [PASS, FAIL, UNKNOWN]
+        measuredCoveragePct: { type: number }
+        unitTestsCount: { type: integer, minimum: 0 }
+        integrationTestsCount: { type: integer, minimum: 0 }
+        regressionTestsCount: { type: integer, minimum: 0 }
+        flakyTests:
+          type: array
+          items:
+            type: string
+        owner: { type: string }
+    ChargerFreshness:
+      type: object
+      additionalProperties: false
+      required: [evseId, cpoId, tariffAedPerKwh, lastHeartbeatAt, freshnessAgeSec, status]
+      properties:
+        evseId: { type: string }
+        cpoId: { type: string }
+        tariffAedPerKwh: { type: number }
+        lastHeartbeatAt: { type: string, format: date-time }
+        freshnessAgeSec: { type: integer, minimum: 0 }
+        status:
+          type: string
+          enum: [FRESH, STALE]
+    ChargerFreshnessListResponse:
+      type: object
+      additionalProperties: false
+      required: [tenantId, thresholdSeconds, totalChargers, freshChargers, staleChargers, freshnessPct, chargers]
+      properties:
+        tenantId: { type: string }
+        thresholdSeconds: { type: integer, minimum: 1 }
+        totalChargers: { type: integer, minimum: 0 }
+        freshChargers: { type: integer, minimum: 0 }
+        staleChargers: { type: integer, minimum: 0 }
+        freshnessPct: { type: number }
+        chargers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChargerFreshness'
+    DriverWalletCapsResponse:
+      type: object
+      additionalProperties: false
+      required: [walletId, tenantId, driverRef, emaId, currency, perSessionCapAed, monthlyCapAed, autoChargeEnabled, version, updatedAt]
+      properties:
+        walletId: { type: string }
+        tenantId: { type: string }
+        driverRef: { type: string }
+        emaId: { type: string }
+        currency: { type: string }
+        perSessionCapAed: { type: number, minimum: 1 }
+        monthlyCapAed: { type: number, minimum: 1 }
+        autoChargeEnabled: { type: boolean }
+        version: { type: integer, minimum: 1 }
+        updatedAt: { type: string, format: date-time }
+    UpdateDriverWalletCapsRequest:
+      type: object
+      additionalProperties: false
+      required: [perSessionCapAed, monthlyCapAed, autoChargeEnabled]
+      properties:
+        perSessionCapAed:
+          type: number
+          minimum: 1
+          maximum: 50000
+        monthlyCapAed:
+          type: number
+          minimum: 1
+          maximum: 250000
+        autoChargeEnabled: { type: boolean }
+    CreateGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [driverRef, hubId, purposeCode]
+      properties:
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        dataCategories:
+          type: array
+          items:
+            type: string
+        source: { type: string }
+        collectionMethod: { type: string }
+        language: { type: string }
+        noticeVersion: { type: string }
+        noticeContentHash: { type: string }
+        expiresAt: { type: string, format: date-time }
+    RevokeGrantRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reasonCode:
+          type: string
+          enum: [USER_WITHDREW_CONSENT, DPO_ORDER, UPSTREAM_EDEVLET_REVOKED, VEHICLE_SOLD, TENANT_TERMINATED]
+        initiatedBy: { type: string }
+        reasonDetail: { type: string }
+    GrantResponse:
+      type: object
+      additionalProperties: false
+      required: [grantId, tenantId, version, driverRef, hubId, purposeCode, dataCategories, status, legalBasis, noticeVersion, noticeContentHash, safeguardId, safeguardMechanism, source, collectionMethod, language, latestReceiptId, grantedAt, updatedAt]
+      properties:
+        grantId: { type: string, format: uuid }
+        tenantId: { type: string }
+        version: { type: integer }
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        dataCategories:
+          type: array
+          items:
+            type: string
+        status: { type: string }
+        legalBasis: { type: string }
+        noticeVersion: { type: string }
+        noticeContentHash: { type: string }
+        safeguardId: { type: string, format: uuid }
+        safeguardMechanism: { type: string }
+        source: { type: string }
+        collectionMethod: { type: string }
+        language: { type: string }
+        latestReceiptId: { type: string, format: uuid }
+        grantedAt: { type: string, format: date-time }
+        expiresAt: { type: ["string", "null"], format: date-time }
+        revokedAt: { type: ["string", "null"], format: date-time }
+        revocationReason: { type: ["string", "null"] }
+        revocationDetail: { type: ["string", "null"] }
+        revokedBy: { type: ["string", "null"] }
+        updatedAt: { type: string, format: date-time }
+    ReceiptPrincipal:
+      type: object
+      additionalProperties: false
+      required: [driverRef, channel, authenticationContext]
+      properties:
+        driverRef: { type: string }
+        channel: { type: string }
+        authenticationContext: { type: string }
+    ReceiptControllerEntry:
+      type: object
+      additionalProperties: false
+      required: [controllerId, controllerName, role, countryCode, contactUri]
+      properties:
+        controllerId: { type: string }
+        controllerName: { type: string }
+        role: { type: string }
+        countryCode: { type: string }
+        contactUri: { type: string }
+    ReceiptPurposeSpecification:
+      type: object
+      additionalProperties: false
+      required: [purposeCode, purposeTitle, purposeDescription, lawfulBasis, consentType, noticeVersion, noticeContentHash, dataCategories, processingLocations, withdrawalUri]
+      properties:
+        purposeCode: { type: string }
+        purposeTitle: { type: string }
+        purposeDescription: { type: string }
+        lawfulBasis: { type: string }
+        consentType: { type: string }
+        noticeVersion: { type: string }
+        noticeContentHash: { type: string }
+        dataCategories:
+          type: array
+          items:
+            type: string
+        processingLocations:
+          type: array
+          items:
+            type: string
+        withdrawalUri: { type: string }
+    ReceiptServiceEntry:
+      type: object
+      additionalProperties: false
+      required: [serviceId, serviceName, purposes]
+      properties:
+        serviceId: { type: string }
+        serviceName: { type: string }
+        purposes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceiptPurposeSpecification'
+    ReceiptSafeguardReference:
+      type: object
+      additionalProperties: false
+      required: [safeguardId, hubId, mechanism, destinationCountry, contractReference, kvkkNotifiedAt]
+      properties:
+        safeguardId: { type: string, format: uuid }
+        hubId: { type: string }
+        mechanism: { type: string }
+        destinationCountry: { type: string }
+        contractReference: { type: string }
+        kvkkNotifiedAt: { type: ["string", "null"], format: date-time }
+    ReceiptJwsMetadata:
+      type: object
+      additionalProperties: false
+      required: [alg, kid, typ, canonicalization, payloadDigestSha256, protectedHeader, signature, jwksUri, signedAt]
+      properties:
+        alg: { type: string }
+        kid: { type: string }
+        typ: { type: string }
+        canonicalization: { type: string }
+        payloadDigestSha256: { type: string }
+        protectedHeader: { type: string }
+        signature: { type: string }
+        jwksUri: { type: string }
+        signedAt: { type: string, format: date-time }
+    ConsentReceiptResponse:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, receiptId, grantId, tenantId, version, status, language, jurisdiction, collectionMethod, consentTimestamp, issuedAt, piiPrincipal, piiControllers, services, safeguard, sensitivePiiCategoriesIncluded, privacyNoticeUri, jws]
+      properties:
+        schemaVersion: { type: string }
+        receiptId: { type: string, format: uuid }
+        grantId: { type: string, format: uuid }
+        tenantId: { type: string }
+        version: { type: integer }
+        status: { type: string }
+        language: { type: string }
+        jurisdiction: { type: string }
+        collectionMethod: { type: string }
+        consentTimestamp: { type: string, format: date-time }
+        issuedAt: { type: string, format: date-time }
+        expiresAt: { type: ["string", "null"], format: date-time }
+        revokedAt: { type: ["string", "null"], format: date-time }
+        piiPrincipal:
+          $ref: '#/components/schemas/ReceiptPrincipal'
+        piiControllers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceiptControllerEntry'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReceiptServiceEntry'
+        safeguard:
+          $ref: '#/components/schemas/ReceiptSafeguardReference'
+        sensitivePiiCategoriesIncluded: { type: boolean }
+        privacyNoticeUri: { type: string }
+        jws:
+          $ref: '#/components/schemas/ReceiptJwsMetadata'
+    DecisionEvaluateRequest:
+      type: object
+      additionalProperties: false
+      required: [driverRef, hubId, purposeCode]
+      properties:
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        requestedDataCategories:
+          type: array
+          items:
+            type: string
+        vehicleRef: { type: ["string", "null"] }
+    DecisionResultResponse:
+      type: object
+      additionalProperties: false
+      required: [decisionId, tenantId, driverRef, hubId, purposeCode, requestedDataCategories, outcome, reasonCode, failClosed, ttlSeconds, evaluatedAt]
+      properties:
+        decisionId: { type: string, format: uuid }
+        tenantId: { type: string }
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        requestedDataCategories:
+          type: array
+          items:
+            type: string
+        outcome:
+          type: string
+          enum: [PERMIT, DENY]
+        reasonCode: { type: string }
+        reasonDetail: { type: ["string", "null"] }
+        failClosed: { type: boolean }
+        grantId: { type: ["string", "null"], format: uuid }
+        safeguardId: { type: ["string", "null"], format: uuid }
+        ttlSeconds: { type: integer }
+        evaluatedAt: { type: string, format: date-time }
+        expiresAt: { type: ["string", "null"], format: date-time }
+        policyVersion: { type: ["string", "null"] }
+        correlationId: { type: ["string", "null"] }
+    DecisionAuditRecordResponse:
+      type: object
+      additionalProperties: false
+      required: [auditRecordId, tenantId, sequenceNumber, decisionId, driverRef, hubId, purposeCode, outcome, reasonCode, occurredAt, recordHash]
+      properties:
+        auditRecordId: { type: string, format: uuid }
+        tenantId: { type: string }
+        sequenceNumber: { type: integer }
+        decisionId: { type: string, format: uuid }
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        outcome: { type: string }
+        reasonCode: { type: string }
+        grantId: { type: ["string", "null"], format: uuid }
+        safeguardId: { type: ["string", "null"], format: uuid }
+        occurredAt: { type: string, format: date-time }
+        payloadDigestSha256: { type: ["string", "null"] }
+        prevHash: { type: ["string", "null"] }
+        recordHash: { type: string }
+        correlationId: { type: ["string", "null"] }
+    PropagationTaskResponse:
+      type: object
+      additionalProperties: false
+      required: [taskId, tenantId, grantId, grantVersion, driverRef, hubId, purposeCode, reasonCode, status, attemptCount, maxAttempts, createdAt, dueAt, slaBreached]
+      properties:
+        taskId: { type: string, format: uuid }
+        tenantId: { type: string }
+        grantId: { type: string, format: uuid }
+        grantVersion: { type: integer }
+        driverRef: { type: string }
+        hubId: { type: string }
+        purposeCode: { type: string }
+        reasonCode: { type: string }
+        status: { type: string }
+        attemptCount: { type: integer }
+        maxAttempts: { type: integer }
+        createdAt: { type: string, format: date-time }
+        dueAt: { type: string, format: date-time }
+        deliveredAt: { type: ["string", "null"], format: date-time }
+        lastAttemptAt: { type: ["string", "null"], format: date-time }
+        lastError: { type: ["string", "null"] }
+        revocationEventId: { type: ["string", "null"], format: uuid }
+        hubAckReference: { type: ["string", "null"] }
+        correlationId: { type: ["string", "null"] }
+        updatedAt: { type: ["string", "null"], format: date-time }
+        slaBreached: { type: boolean }
+        escalated: { type: boolean }
+        escalatedAt: { type: ["string", "null"], format: date-time }
+        escalationReason: { type: ["string", "null"] }
+        nextAttemptAt: { type: ["string", "null"], format: date-time }
+    DispatchPropagationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        hubId: { type: string }
+    DispatchPropagationResponse:
+      type: object
+      additionalProperties: false
+      required: [tenantId, processedCount, deliveredCount, retryableFailureCount, deadLetterCount, tasks]
+      properties:
+        tenantId: { type: string }
+        processedCount: { type: integer }
+        deliveredCount: { type: integer }
+        retryableFailureCount: { type: integer }
+        deadLetterCount: { type: integer }
+        escalatedCount: { type: integer }
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PropagationTaskResponse'
+    AckPropagationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        ackReference: { type: string }
+    RightsRequestResponse:
+      type: object
+      additionalProperties: false
+      required: [requestId, tenantId, version, driverRef, rightType, status, submittedAt, targetDueAt, legalDueAt]
+      properties:
+        requestId: { type: string, format: uuid }
+        tenantId: { type: string }
+        version: { type: integer }
+        driverRef: { type: string }
+        rightType: { type: string }
+        status: { type: string }
+        submittedAt: { type: string, format: date-time }
+        targetDueAt: { type: string, format: date-time }
+        legalDueAt: { type: string, format: date-time }
+        resolvedAt: { type: ["string", "null"], format: date-time }
+        updatedAt: { type: ["string", "null"], format: date-time }
+        targetGrantIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        revokedGrantIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        reason: { type: ["string", "null"] }
+        preferredLanguage: { type: ["string", "null"] }
+        channel: { type: ["string", "null"] }
+        handledBy: { type: ["string", "null"] }
+        resolutionSummary: { type: ["string", "null"] }
+    SafeguardResponse:
+      type: object
+      additionalProperties: false
+      required: [safeguardId, tenantId, hubId, jurisdictionCountry, mechanism, status]
+      properties:
+        safeguardId: { type: string, format: uuid }
+        tenantId: { type: string }
+        hubId: { type: string }
+        jurisdictionCountry: { type: string }
+        mechanism: { type: string }
+        contractReference: { type: ["string", "null"] }
+        status: { type: string }
+        signedAt: { type: ["string", "null"], format: date-time }
+        kvkkNotifiedAt: { type: ["string", "null"], format: date-time }
+        effectiveFrom: { type: ["string", "null"], format: date-time }
+        expiresAt: { type: ["string", "null"], format: date-time }
+        updatedAt: { type: ["string", "null"], format: date-time }
+    RoamingHubResponse:
+      type: object
+      additionalProperties: false
+      required: [tenantId, hubId, displayName, jurisdictionCountry, active]
+      properties:
+        tenantId: { type: string }
+        hubId: { type: string }
+        displayName: { type: string }
+        jurisdictionCountry: { type: string }
+        active: { type: boolean }
+    ConsentPurposeResponse:
+      type: object
+      additionalProperties: false
+      required: [tenantId, purposeCode, title, description, dataCategories, active]
+      properties:
+        tenantId: { type: string }
+        purposeCode: { type: string }
+        title: { type: string }
+        description: { type: string }
+        dataCategories:
+          type: array
+          items:
+            type: string
+        defaultLegalBasis: { type: string }
+        noticeVersion: { type: string }
+        noticeContentHash: { type: string }
+        active: { type: boolean }
+    NoticeResponse:
+      type: object
+      additionalProperties: false
+      required: [noticeId, tenantId, purposeCode, noticeVersion, language, title, contentHash, status]
+      properties:
+        noticeId: { type: string, format: uuid }
+        tenantId: { type: string }
+        purposeCode: { type: string }
+        noticeVersion: { type: string }
+        language: { type: string }
+        title: { type: string }
+        content: { type: string }
+        contentHash: { type: string }
+        status: { type: string }
+        publishedBy: { type: ["string", "null"] }
+        publishedAt: { type: ["string", "null"], format: date-time }
+        updatedAt: { type: ["string", "null"], format: date-time }
+    FieldValidationDetail:
+      type: object
+      additionalProperties: false
+      required: [field, code, message]
+      properties:
+        field: { type: string }
+        code: { type: string }
+        message: { type: string }
+    ApiProblemResponse:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, detail, instance, correlationId, timestamp, errors]
+      properties:
+        type: { type: string, format: uri }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }
+        instance: { type: string }
+        correlationId: { type: ["string", "null"] }
+        timestamp: { type: string, format: date-time }
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldValidationDetail'

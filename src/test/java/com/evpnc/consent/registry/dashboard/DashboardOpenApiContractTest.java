@@ -1,0 +1,98 @@
+package com.evpnc.consent.registry.dashboard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.yaml.snakeyaml.Yaml;
+
+class DashboardOpenApiContractTest {
+
+    private static final Pattern STRICT_TRACEPARENT_SCHEMA_PATTERN =
+            Pattern.compile("\\^00-\\(\\?!0\\{32\\}\\)");
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void openApiManifestArchitectureAndMigrationMatchStrictStandards() throws Exception {
+        // Hexagonal DAG check: application layer must never import dashboard.web or dashboard.infrastructure
+        Path appDir = Path.of("src/main/java/com/evpnc/consent/registry/dashboard/application");
+        try (Stream<Path> files = Files.list(appDir)) {
+            for (Path javaFile : files.filter(p -> p.toString().endsWith(".java")).toList()) {
+                String src = Files.readString(javaFile);
+                assertThat(src)
+                        .as("Application file %s must not depend on web/infrastructure", javaFile.getFileName())
+                        .doesNotContain(".dashboard.web.")
+                        .doesNotContain(".dashboard.infrastructure.");
+            }
+        }
+
+        String v5Migration = Files.readString(Path.of(
+                "src/main/resources/db/tenant-migration/V5__create_wallet_caps_tables.sql"));
+        assertThat(v5Migration)
+                .contains("driver_wallet_caps")
+                .contains("wallet_cap_idempotency")
+                .contains("'wallet_caps'");
+
+        String openApiRaw = Files.readString(Path.of("openapi/ev-dashboard-v1.yaml"));
+        assertThat(openApiRaw)
+                .contains("openapi: 3.1.0")
+                .contains("jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema")
+                .contains("RequiredIdempotencyKeyHeader")
+                .contains("TestHealthSummary")
+                .contains("escalatedCount")
+                .doesNotContain("nullable: true");
+        assertThat(STRICT_TRACEPARENT_SCHEMA_PATTERN.matcher(openApiRaw).find())
+                .as("TraceparentHeader schema must reject all-zero trace/parent IDs")
+                .isTrue();
+
+        Map<String, Object> openApi = new Yaml().load(openApiRaw);
+        Map<String, Object> paths = (Map<String, Object>) openApi.get("paths");
+        assertThat(paths.keySet()).contains(
+                "/actuator/health",
+                "/api/v1/metrics",
+                "/api/v1/dashboard/summary",
+                "/api/v1/telemetry/chargers/freshness",
+                "/api/v1/driver/wallet-caps/{walletId}",
+                "/api/v1/grants",
+                "/api/v1/grants/{grantId}/receipt",
+                "/api/v1/grants/{grantId}/revoke",
+                "/api/v1/propagation/tasks",
+                "/api/v1/propagation/dispatch");
+
+        Map<String, Object> components = (Map<String, Object>) openApi.get("components");
+        Map<String, Object> schemas = (Map<String, Object>) components.get("schemas");
+        for (Map.Entry<String, Object> entry : schemas.entrySet()) {
+            Map<String, Object> schema = (Map<String, Object>) entry.getValue();
+            if ("object".equals(schema.get("type"))) {
+                assertThat(schema.get("additionalProperties"))
+                        .as("Schema %s must set additionalProperties: false", entry.getKey())
+                        .isEqualTo(Boolean.FALSE);
+            }
+        }
+
+        Map<String, Object> decisionSchema = (Map<String, Object>) schemas.get("DecisionResultResponse");
+        Map<String, Object> decisionProps = (Map<String, Object>) decisionSchema.get("properties");
+        assertThat(decisionProps.keySet()).containsAll(List.of(
+                "tenantId", "driverRef", "hubId", "purposeCode", "correlationId"));
+
+        Map<String, Object> taskSchema = (Map<String, Object>) schemas.get("PropagationTaskResponse");
+        Map<String, Object> taskProps = (Map<String, Object>) taskSchema.get("properties");
+        assertThat(taskProps.keySet()).containsAll(List.of(
+                "escalated", "escalatedAt", "escalationReason", "nextAttemptAt"));
+
+        String manifestRaw = Files.readString(Path.of("api-manifest.yaml"));
+        assertThat(manifestRaw)
+                .contains("registeredExternally: false")
+                .contains("autoPush: false")
+                .contains("CON-41")
+                .contains("EV-KPI-01")
+                .contains("EV-KPI-05")
+                .contains("openapi/ev-dashboard-v1.yaml")
+                .contains("zeroMapResponsesInControllers: true");
+    }
+}
