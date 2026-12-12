@@ -124,11 +124,21 @@ class DashboardOpenApiContractTest {
                 .contains("EV-KPI-05")
                 .contains("openapi/ev-dashboard-v1.yaml")
                 .contains("zeroMapResponsesInControllers: true");
+
+        String readme = Files.readString(Path.of("README.md"));
+        for (String section : List.of(
+                "Business Architecture",
+                "Data Architecture",
+                "Application Architecture",
+                "Technology Architecture",
+                "Point of View")) {
+            assertThat(readme).contains(section);
+        }
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void typedUiClientMatchesOpenApi31AndMeetsDomSecurity() throws Exception {
+    void typedUiClientMatchesOpenApi31AndMeetsDomSecurityAndResponsiveA11y() throws Exception {
         Map<String, Object> openApi = new Yaml().load(Files.readString(Path.of("openapi/ev-dashboard-v1.yaml")));
         Set<String> declaredPaths = ((Map<String, Object>) openApi.get("paths")).keySet();
 
@@ -160,12 +170,39 @@ class DashboardOpenApiContractTest {
                 .isEqualTo(1);
 
         String appTs = Files.readString(Path.of("ui/src/app.ts"));
-        assertThat(appTs)
-                .doesNotContain(".innerHTML")
-                .doesNotContain(".outerHTML")
-                .doesNotContain("insertAdjacentHTML")
-                .doesNotContain("document.write")
-                .doesNotContain("escapeText(")
-                .doesNotContain("fetch(");
+        String staticClientJs = Files.readString(Path.of("src/main/resources/static/client.js"));
+        String staticAppJs = Files.readString(Path.of("src/main/resources/static/app.js"));
+        String staticIndexHtml = Files.readString(Path.of("src/main/resources/static/index.html"));
+        String staticTokensCss = Files.readString(Path.of("src/main/resources/static/tokens.css"));
+
+        for (String uiAsset : List.of(appTs, staticAppJs, staticIndexHtml)) {
+            assertThat(uiAsset)
+                    .doesNotContain(".innerHTML")
+                    .doesNotContain(".outerHTML")
+                    .doesNotContain("insertAdjacentHTML")
+                    .doesNotContain("document.write")
+                    .doesNotContain("escapeText(");
+        }
+
+        assertThat(appTs).doesNotContain("fetch(");
+        assertThat(staticIndexHtml)
+                .doesNotContain("style=\"")
+                .contains("id=\"grants-table-wrap\" tabindex=\"0\" role=\"region\"")
+                .contains("id=\"sessions-table-wrap\" tabindex=\"0\" role=\"region\"")
+                .contains("id=\"chargers-table-wrap\" tabindex=\"0\" role=\"region\"")
+                .contains("/tokens.css")
+                .contains("/client.js")
+                .contains("/app.js")
+                .contains("/favicon.svg");
+
+        assertThat(staticClientJs)
+                .contains("EvPncDashboardClient")
+                .doesNotContain("X-Principal-Role")
+                .doesNotContain("localStorage")
+                .doesNotContain("sessionStorage");
+        assertThat(staticAppJs)
+                .doesNotContain("localStorage")
+                .doesNotContain("sessionStorage");
+        assertThat(staticTokensCss).contains("--touch-min: 44px").contains("[data-theme=\"dark\"]");
     }
 }
