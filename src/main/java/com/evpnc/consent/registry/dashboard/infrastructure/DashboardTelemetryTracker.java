@@ -2,6 +2,7 @@ package com.evpnc.consent.registry.dashboard.infrastructure;
 
 import com.evpnc.consent.registry.dashboard.application.DashboardModels.TelemetrySnapshot;
 import com.evpnc.consent.registry.dashboard.application.TelemetrySnapshotPort;
+import com.evpnc.consent.registry.security.BearerJwtAuthFilter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -34,8 +35,8 @@ public class DashboardTelemetryTracker extends OncePerRequestFilter implements T
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
-        String uri = request.getRequestURI();
-        boolean tracked = uri != null && (uri.startsWith("/api/v1/") || uri.startsWith("/v1/"));
+        String uri = BearerJwtAuthFilter.canonicalPath(request);
+        boolean tracked = uri.startsWith("/api/v1/") || uri.startsWith("/v1/");
         long startNanos = tracked ? System.nanoTime() : 0L;
         try {
             filterChain.doFilter(request, response);

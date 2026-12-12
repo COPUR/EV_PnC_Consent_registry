@@ -9,6 +9,8 @@ import java.text.ParseException;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestAttributes;
@@ -29,11 +31,20 @@ public class TenantRequestResolver {
     public static final String HEADER_CORRELATION_ID = "X-Correlation-Id";
 
     private final TenantScopeService tenantScopeService;
+    private final boolean authEnabled;
 
     public TenantRequestResolver(TenantScopeService tenantScopeService) {
+        this(tenantScopeService, false);
+    }
+
+    @Autowired
+    public TenantRequestResolver(
+            TenantScopeService tenantScopeService,
+            @Value("${registry.auth.enabled:false}") boolean authEnabled) {
         this.tenantScopeService = Objects.requireNonNull(
                 tenantScopeService,
                 "tenantScopeService must not be null");
+        this.authEnabled = authEnabled;
     }
 
     public TenantRequestScope resolve(HttpHeaders headers) {
@@ -79,6 +90,12 @@ public class TenantRequestResolver {
                 rawPrincipalRole = PrincipalRole.DRIVER.name();
             }
         } else {
+            if (authEnabled) {
+                throw new DomainException(
+                        ErrorKind.UNAUTHORIZED,
+                        "MISSING_BEARER_TOKEN",
+                        "Verified Bearer JWT required when authentication is enabled");
+            }
             rawPrincipalId = headers.getFirst(HEADER_PRINCIPAL_ID);
             rawPrincipalTenantId = headers.getFirst(HEADER_PRINCIPAL_TENANT_ID);
             rawPrincipalRole = headers.getFirst(HEADER_PRINCIPAL_ROLE);
@@ -109,8 +126,8 @@ public class TenantRequestResolver {
 
     private static boolean allowsInternalOperatorHeaderDelegation(
             HttpServletRequest req, JWTClaimsSet verifiedClaims) {
-        String uri = req == null ? "" : req.getRequestURI();
-        if (uri == null
+        String uri = BearerJwtAuthFilter.canonicalPath(req);
+        if (uri.isEmpty()
                 || uri.startsWith("/api/v1/dashboard") || uri.startsWith("/v1/dashboard")
                 || uri.startsWith("/api/v1/metrics") || uri.startsWith("/v1/metrics")
                 || uri.startsWith("/api/v1/telemetry/") || uri.startsWith("/v1/telemetry/")

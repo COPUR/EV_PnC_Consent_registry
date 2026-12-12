@@ -37,6 +37,8 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.PathContainer;
+import org.springframework.http.server.RequestPath;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
@@ -52,6 +54,16 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_VERIFIED_CLAIMS = BearerJwtAuthFilter.class.getName() + ".VERIFIED_CLAIMS";
     private static final long JWKS_TTL_SECONDS = 300L;
     private static final long JWKS_REFRESH_COOLDOWN_SECONDS = 10L;
+    private static final Set<String> PUBLIC_ALLOWLIST = Set.of(
+            "/",
+            "/index.html",
+            "/app.js",
+            "/client.js",
+            "/dashboard.css",
+            "/tokens.css",
+            "/favicon.svg",
+            "/actuator/health",
+            "/.well-known/receipt-jwks.json");
 
     private final ObjectMapper objectMapper;
     private final Clock clock;
@@ -81,8 +93,47 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String uri = request.getRequestURI();
-        return uri == null || (!uri.startsWith("/v1/") && !uri.startsWith("/api/v1/"));
+        if (request == null || hasEncodedOrMatrixPath(request)) {
+            return false;
+        }
+        String path = canonicalPath(request);
+        return PUBLIC_ALLOWLIST.contains(path) || path.startsWith("/actuator/health/");
+    }
+
+    /**
+     * Resolves canonical servlet path matching Spring WebMVC's RequestPath normalization
+     * (strips semicolon matrix parameters, percent-decodes segments, collapses empty slashes).
+     */
+    public static String canonicalPath(HttpServletRequest request) {
+        if (request == null) {
+            return "";
+        }
+        String rawUri = request.getRequestURI();
+        if (rawUri == null || rawUri.isBlank()) {
+            String servletPath = request.getServletPath();
+            return servletPath == null ? "" : servletPath;
+        }
+        try {
+            String contextPath = request.getContextPath();
+            PathContainer pathWithinApp = RequestPath.parse(rawUri, contextPath).pathWithinApplication();
+            StringBuilder normalized = new StringBuilder();
+            for (PathContainer.Element element : pathWithinApp.elements()) {
+                if (element instanceof PathContainer.PathSegment segment) {
+                    String value = segment.valueToMatch();
+                    if (!value.isEmpty()) {
+                        normalized.append('/').append(value);
+                    }
+                }
+            }
+            return normalized.isEmpty() ? "/" : normalized.toString();
+        } catch (IllegalArgumentException ex) {
+            return rawUri;
+        }
+    }
+
+    private static boolean hasEncodedOrMatrixPath(HttpServletRequest request) {
+        String rawUri = request.getRequestURI();
+        return rawUri != null && (rawUri.indexOf(';') >= 0 || rawUri.indexOf('%') >= 0 || rawUri.contains(".."));
     }
 
     @Override
@@ -147,8 +198,8 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean hasRequiredScope(HttpServletRequest req, JWTClaimsSet claims) {
-        String uri = req.getRequestURI();
-        if (uri == null || (!isDashboardRoute(uri) && !claimsHasAnyConsentScope(claims))) {
+        String uri = canonicalPath(req);
+        if (uri.isEmpty() || (!isDashboardRoute(uri) && !claimsHasAnyConsentScope(claims))) {
             return true;
         }
         Set<String> scopes = extractScopes(claims);
