@@ -8,6 +8,8 @@ import java.util.List;
  */
 public interface DecisionAuditRepository {
 
+    String GENESIS_PREV_HASH = "0".repeat(64);
+
     DecisionAuditRecord append(TenantId tenantId, DecisionResult decision);
 
     List<DecisionAuditRecord> findByTenant(TenantId tenantId);

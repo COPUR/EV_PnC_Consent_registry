@@ -13,13 +13,11 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe bounded in-memory {@link PropagationRepository} enforcing strict tenant key partitioning
- * and O(1) deduplication indexes.
+ * Thread-safe bounded in-memory {@link PropagationRepository} test double enforcing strict tenant
+ * key partitioning and O(1) deduplication indexes.
  */
-@Repository
 public class InMemoryPropagationRepository implements PropagationRepository {
 
     private static final int MAX_INDEX_ENTRIES = 50_000;

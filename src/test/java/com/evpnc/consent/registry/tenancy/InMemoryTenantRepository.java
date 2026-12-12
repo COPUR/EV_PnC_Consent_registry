@@ -4,12 +4,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link TenantRepository} for Wave 1 modular monolith runtime.
+ * Thread-safe in-memory {@link TenantRepository} test double for unit tests.
  */
-@Repository
 public class InMemoryTenantRepository implements TenantRepository {
 
     private final ConcurrentMap<TenantId, TenantRecord> tenants = new ConcurrentHashMap<>();
