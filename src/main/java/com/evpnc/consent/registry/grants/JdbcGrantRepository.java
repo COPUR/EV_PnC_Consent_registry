@@ -10,8 +10,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -28,7 +26,6 @@ public class JdbcGrantRepository implements GrantRepository {
     private final JdbcAggregateTemplate aggregateTemplate;
     private final TenantSchemaExecutor schemaExecutor;
     private final JdbcJsonCodec jsonCodec;
-    private final ConcurrentMap<TenantId, Object> tenantLocks = new ConcurrentHashMap<>();
 
     public JdbcGrantRepository(SpringDataGrantRepository grantRepository,
             SpringDataGrantIdempotencyRepository idempotencyRepository,
@@ -46,31 +43,27 @@ public class JdbcGrantRepository implements GrantRepository {
     @Override
     public ConsentGrant save(ConsentGrant grant) {
         Objects.requireNonNull(grant, "grant must not be null");
-        Object lock = tenantLocks.computeIfAbsent(grant.tenantId(), ignored -> new Object());
-        synchronized (lock) {
-            schemaExecutor.executeInTenantSchemaVoid(grant.tenantId(), () -> {
-                Optional<ConsentGrantEntity> existing = grantRepository.findById(grant.grantId());
-                long sequence = existing.map(ConsentGrantEntity::createdSequence)
-                        .orElseGet(() -> grantRepository.findTopByOrderByCreatedSequenceDesc()
-                                .map(top -> top.createdSequence() + 1L).orElse(1L));
-                ConsentGrantEntity entity = new ConsentGrantEntity(grant.grantId(), grant.version(),
-                        grant.driverRef(), grant.hubId(), grant.purposeCode(),
-                        jsonCodec.writeStringSet(grant.dataCategories()), grant.status().name(), grant.legalBasis(),
-                        grant.noticeVersion(), grant.noticeContentHash(), grant.safeguardId(),
-                        grant.safeguardMechanism().name(), grant.source().name(), grant.collectionMethod().name(),
-                        grant.language(), grant.latestReceiptId(), JdbcTimeMapper.toOffsetDateTime(grant.grantedAt()),
-                        JdbcTimeMapper.toOffsetDateTime(grant.expiresAt()),
-                        JdbcTimeMapper.toOffsetDateTime(grant.revokedAt()),
-                        grant.revocationReason() == null ? null : grant.revocationReason().name(),
-                        grant.revocationDetail(), grant.revokedBy(),
-                        JdbcTimeMapper.toOffsetDateTime(grant.updatedAt()), sequence);
-                if (existing.isPresent()) {
-                    aggregateTemplate.update(entity);
-                } else {
-                    aggregateTemplate.insert(entity);
-                }
-            });
-        }
+        schemaExecutor.executeInTenantSchemaVoid(grant.tenantId(), () -> {
+            Optional<ConsentGrantEntity> existing = grantRepository.findById(grant.grantId());
+            long sequence = existing.map(ConsentGrantEntity::createdSequence)
+                    .orElseGet(() -> schemaExecutor.nextSequenceValue("seq_consent_grants_created"));
+            ConsentGrantEntity entity = new ConsentGrantEntity(grant.grantId(), grant.version(),
+                    grant.driverRef(), grant.hubId(), grant.purposeCode(),
+                    jsonCodec.writeStringSet(grant.dataCategories()), grant.status().name(), grant.legalBasis(),
+                    grant.noticeVersion(), grant.noticeContentHash(), grant.safeguardId(),
+                    grant.safeguardMechanism().name(), grant.source().name(), grant.collectionMethod().name(),
+                    grant.language(), grant.latestReceiptId(), JdbcTimeMapper.toOffsetDateTime(grant.grantedAt()),
+                    JdbcTimeMapper.toOffsetDateTime(grant.expiresAt()),
+                    JdbcTimeMapper.toOffsetDateTime(grant.revokedAt()),
+                    grant.revocationReason() == null ? null : grant.revocationReason().name(),
+                    grant.revocationDetail(), grant.revokedBy(),
+                    JdbcTimeMapper.toOffsetDateTime(grant.updatedAt()), sequence);
+            if (existing.isPresent()) {
+                aggregateTemplate.update(entity);
+            } else {
+                aggregateTemplate.insert(entity);
+            }
+        });
         return grant;
     }
 
@@ -127,19 +120,15 @@ public class JdbcGrantRepository implements GrantRepository {
     @Override
     public GrantRevokedEvent saveRevocationEvent(GrantRevokedEvent event) {
         Objects.requireNonNull(event, "event must not be null");
-        Object lock = tenantLocks.computeIfAbsent(event.tenantId(), ignored -> new Object());
-        synchronized (lock) {
-            schemaExecutor.executeInTenantSchemaVoid(event.tenantId(), () -> {
-                long sequence = revocationEventRepository.findTopByOrderByCreatedSequenceDesc()
-                        .map(top -> top.createdSequence() + 1L).orElse(1L);
-                aggregateTemplate.insert(new GrantRevocationEventEntity(event.eventId(), event.grantId(),
-                        event.version(), event.driverRef(), event.hubId(), event.purposeCode(),
-                        event.reasonCode().name(), event.initiatedBy(), event.receiptId(),
-                        JdbcTimeMapper.toOffsetDateTime(event.revokedAt()),
-                        JdbcTimeMapper.toOffsetDateTime(event.propagationDeadlineAt()),
-                        event.correlationId(), sequence));
-            });
-        }
+        schemaExecutor.executeInTenantSchemaVoid(event.tenantId(), () -> {
+            long sequence = schemaExecutor.nextSequenceValue("seq_grant_revocation_events_created");
+            aggregateTemplate.insert(new GrantRevocationEventEntity(event.eventId(), event.grantId(),
+                    event.version(), event.driverRef(), event.hubId(), event.purposeCode(),
+                    event.reasonCode().name(), event.initiatedBy(), event.receiptId(),
+                    JdbcTimeMapper.toOffsetDateTime(event.revokedAt()),
+                    JdbcTimeMapper.toOffsetDateTime(event.propagationDeadlineAt()),
+                    event.correlationId(), sequence));
+        });
         return event;
     }
 

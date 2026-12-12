@@ -14,8 +14,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -33,17 +31,13 @@ public class JdbcNoticeRepository implements NoticeRepository {
     private final JdbcAggregateTemplate aggregateTemplate;
     private final TenantSchemaExecutor schemaExecutor;
     private final Map<UUID, ConsentNotice> canonicalNotices;
-    private final ConcurrentMap<TenantId, Object> tenantLocks = new ConcurrentHashMap<>();
 
-    public JdbcNoticeRepository(
-            SpringDataNoticeRepository noticeRepository,
+    public JdbcNoticeRepository(SpringDataNoticeRepository noticeRepository,
             SpringDataNoticeIdempotencyRepository idempotencyRepository,
-            JdbcAggregateTemplate aggregateTemplate,
-            TenantSchemaExecutor schemaExecutor) {
+            JdbcAggregateTemplate aggregateTemplate, TenantSchemaExecutor schemaExecutor) {
         this.noticeRepository = Objects.requireNonNull(noticeRepository, "noticeRepository must not be null");
         this.idempotencyRepository = Objects.requireNonNull(
-                idempotencyRepository,
-                "idempotencyRepository must not be null");
+                idempotencyRepository, "idempotencyRepository must not be null");
         this.aggregateTemplate = Objects.requireNonNull(aggregateTemplate, "aggregateTemplate must not be null");
         this.schemaExecutor = Objects.requireNonNull(schemaExecutor, "schemaExecutor must not be null");
         this.canonicalNotices = buildCanonicalNotices();
@@ -52,41 +46,27 @@ public class JdbcNoticeRepository implements NoticeRepository {
     @Override
     public ConsentNotice save(ConsentNotice notice) {
         Objects.requireNonNull(notice, "notice must not be null");
-        Object lock = tenantLocks.computeIfAbsent(notice.tenantId(), ignored -> new Object());
-        synchronized (lock) {
-            schemaExecutor.executeInTenantSchemaVoid(notice.tenantId(), () -> {
-                Optional<ConsentNoticeEntity> existing = noticeRepository.findById(notice.noticeId());
-                long sequence = existing.map(ConsentNoticeEntity::createdSequence)
-                        .orElseGet(() -> noticeRepository.findTopByOrderByCreatedSequenceDesc()
-                                .map(top -> top.createdSequence() + 1L)
-                                .orElse(1L));
-                ConsentNoticeEntity entity = new ConsentNoticeEntity(
-                        notice.noticeId(),
-                        notice.purposeCode(),
-                        notice.noticeVersion(),
-                        notice.language(),
-                        notice.title(),
-                        notice.content(),
-                        notice.contentHash(),
-                        notice.status().name(),
-                        notice.publishedBy(),
-                        JdbcTimeMapper.toOffsetDateTime(notice.publishedAt()),
-                        JdbcTimeMapper.toOffsetDateTime(notice.updatedAt()),
-                        sequence);
-                if (existing.isPresent()) {
-                    aggregateTemplate.update(entity);
-                } else {
-                    aggregateTemplate.insert(entity);
-                }
-            });
-        }
+        schemaExecutor.executeInTenantSchemaVoid(notice.tenantId(), () -> {
+            Optional<ConsentNoticeEntity> existing = noticeRepository.findById(notice.noticeId());
+            long sequence = existing.map(ConsentNoticeEntity::createdSequence)
+                    .orElseGet(() -> schemaExecutor.nextSequenceValue("seq_consent_notices_created"));
+            ConsentNoticeEntity entity = new ConsentNoticeEntity(notice.noticeId(), notice.purposeCode(),
+                    notice.noticeVersion(), notice.language(), notice.title(), notice.content(),
+                    notice.contentHash(), notice.status().name(), notice.publishedBy(),
+                    JdbcTimeMapper.toOffsetDateTime(notice.publishedAt()),
+                    JdbcTimeMapper.toOffsetDateTime(notice.updatedAt()), sequence);
+            if (existing.isPresent()) {
+                aggregateTemplate.update(entity);
+            } else {
+                aggregateTemplate.insert(entity);
+            }
+        });
         return notice;
     }
 
     @Override
     public Optional<ConsentNotice> findByTenantAndId(TenantId tenantId, UUID noticeId) {
-        Optional<ConsentNotice> tenantEntry = schemaExecutor.executeInTenantSchema(
-                tenantId,
+        Optional<ConsentNotice> tenantEntry = schemaExecutor.executeInTenantSchema(tenantId,
                 () -> noticeRepository.findById(noticeId).map(entity -> toDomain(tenantId, entity)));
         if (tenantEntry.isPresent()) {
             return tenantEntry;
@@ -99,8 +79,7 @@ public class JdbcNoticeRepository implements NoticeRepository {
     public List<ConsentNotice> findByTenant(TenantId tenantId) {
         Map<UUID, ConsentNotice> merged = new LinkedHashMap<>();
         List<ConsentNoticeEntity> tenantEntries = schemaExecutor.executeInTenantSchema(
-                tenantId,
-                noticeRepository::findAllByOrderByCreatedSequenceDesc);
+                tenantId, noticeRepository::findAllByOrderByCreatedSequenceDesc);
         for (ConsentNoticeEntity entry : tenantEntries) {
             ConsentNotice notice = toDomain(tenantId, entry);
             merged.put(notice.noticeId(), notice);
@@ -113,66 +92,68 @@ public class JdbcNoticeRepository implements NoticeRepository {
 
     @Override
     public List<ConsentNotice> findByTenantAndPurpose(TenantId tenantId, String purposeCode) {
-        String normalizedPurpose = purposeCode == null
-                ? ""
-                : purposeCode.trim().toUpperCase(Locale.ROOT);
-        return findByTenant(tenantId).stream()
-                .filter(notice -> notice.purposeCode().equals(normalizedPurpose))
-                .toList();
+        String normalizedPurpose = purposeCode == null ? "" : purposeCode.trim().toUpperCase(Locale.ROOT);
+        Map<UUID, ConsentNotice> merged = new LinkedHashMap<>();
+        List<ConsentNoticeEntity> tenantEntries = schemaExecutor.executeInTenantSchema(tenantId,
+                () -> noticeRepository.findByPurposeCodeOrderByCreatedSequenceDesc(normalizedPurpose));
+        for (ConsentNoticeEntity entry : tenantEntries) {
+            ConsentNotice notice = toDomain(tenantId, entry);
+            merged.put(notice.noticeId(), notice);
+        }
+        for (ConsentNotice canonical : canonicalNotices.values()) {
+            if (canonical.purposeCode().equals(normalizedPurpose)) {
+                merged.putIfAbsent(canonical.noticeId(), canonical.forTenant(tenantId));
+            }
+        }
+        return List.copyOf(merged.values());
     }
 
     @Override
     public Optional<ConsentNotice> findActiveByTenantPurposeAndLanguage(
-            TenantId tenantId,
-            String purposeCode,
-            String language) {
-        String normalizedPurpose = purposeCode == null
-                ? ""
-                : purposeCode.trim().toUpperCase(Locale.ROOT);
+            TenantId tenantId, String purposeCode, String language) {
+        String normalizedPurpose = purposeCode == null ? "" : purposeCode.trim().toUpperCase(Locale.ROOT);
         String normalizedLanguage = (language == null || language.isBlank())
-                ? DEFAULT_LANGUAGE
-                : language.trim().toLowerCase(Locale.ROOT);
-        return findByTenant(tenantId).stream()
-                .filter(notice -> notice.purposeCode().equals(normalizedPurpose)
-                        && notice.language().equals(normalizedLanguage)
-                        && notice.status() == NoticeStatus.ACTIVE)
-                .findFirst();
+                ? DEFAULT_LANGUAGE : language.trim().toLowerCase(Locale.ROOT);
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> {
+            Optional<ConsentNoticeEntity> active = noticeRepository
+                    .findTopByPurposeCodeAndLanguageAndStatusOrderByCreatedSequenceDesc(
+                            normalizedPurpose, normalizedLanguage, NoticeStatus.ACTIVE.name());
+            if (active.isPresent()) {
+                return active.map(entity -> toDomain(tenantId, entity));
+            }
+            for (ConsentNotice canonical : canonicalNotices.values()) {
+                if (canonical.purposeCode().equals(normalizedPurpose)
+                        && canonical.language().equals(normalizedLanguage)
+                        && canonical.status() == NoticeStatus.ACTIVE
+                        && !noticeRepository.existsById(canonical.noticeId())) {
+                    return Optional.of(canonical.forTenant(tenantId));
+                }
+            }
+            return Optional.empty();
+        });
     }
 
     @Override
     public Optional<IdempotencyEntry> findIdempotencyEntry(TenantId tenantId, String scopedKey) {
-        return schemaExecutor.executeInTenantSchema(
-                tenantId,
-                () -> idempotencyRepository.findById(scopedKey)
-                        .map(entity -> new IdempotencyEntry(entity.fingerprint(), entity.noticeId())));
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> idempotencyRepository.findById(scopedKey)
+                .map(entity -> new IdempotencyEntry(entity.fingerprint(), entity.noticeId())));
     }
 
     @Override
     public void saveIdempotencyEntry(TenantId tenantId, String scopedKey, IdempotencyEntry entry) {
         schemaExecutor.executeInTenantSchemaVoid(tenantId, () -> {
             if (!idempotencyRepository.existsById(scopedKey)) {
-                aggregateTemplate.insert(new NoticeIdempotencyEntity(
-                        scopedKey,
-                        entry.fingerprint(),
-                        entry.noticeId()));
+                aggregateTemplate.insert(
+                        new NoticeIdempotencyEntity(scopedKey, entry.fingerprint(), entry.noticeId()));
             }
         });
     }
 
     private static ConsentNotice toDomain(TenantId tenantId, ConsentNoticeEntity entity) {
-        return new ConsentNotice(
-                entity.noticeId(),
-                tenantId,
-                entity.purposeCode(),
-                entity.noticeVersion(),
-                entity.language(),
-                entity.title(),
-                entity.content(),
-                entity.contentHash(),
-                NoticeStatus.valueOf(entity.status()),
-                entity.publishedBy(),
-                JdbcTimeMapper.toInstant(entity.publishedAt()),
-                JdbcTimeMapper.toInstant(entity.updatedAt()));
+        return new ConsentNotice(entity.noticeId(), tenantId, entity.purposeCode(), entity.noticeVersion(),
+                entity.language(), entity.title(), entity.content(), entity.contentHash(),
+                NoticeStatus.valueOf(entity.status()), entity.publishedBy(),
+                JdbcTimeMapper.toInstant(entity.publishedAt()), JdbcTimeMapper.toInstant(entity.updatedAt()));
     }
 
     private static Map<UUID, ConsentNotice> buildCanonicalNotices() {

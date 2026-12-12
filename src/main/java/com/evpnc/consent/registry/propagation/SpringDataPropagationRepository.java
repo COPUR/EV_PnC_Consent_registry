@@ -19,6 +19,4 @@ public interface SpringDataPropagationRepository extends ListCrudRepository<Prop
             String driverRef, String purposeCode, String hubId, String correlationId);
 
     List<PropagationTaskEntity> findAllByOrderByCreatedSequenceAsc();
-
-    Optional<PropagationTaskEntity> findTopByOrderByCreatedSequenceDesc();
 }

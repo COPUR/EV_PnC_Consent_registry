@@ -1,3 +1,17 @@
+CREATE TABLE IF NOT EXISTS tenant_write_locks (
+    lock_scope VARCHAR(64) PRIMARY KEY
+);
+INSERT INTO tenant_write_locks (lock_scope)
+    SELECT 'decision_audit' WHERE NOT EXISTS (SELECT 1 FROM tenant_write_locks WHERE lock_scope = 'decision_audit');
+INSERT INTO tenant_write_locks (lock_scope)
+    SELECT 'propagation' WHERE NOT EXISTS (SELECT 1 FROM tenant_write_locks WHERE lock_scope = 'propagation');
+
+CREATE SEQUENCE IF NOT EXISTS seq_consent_notices_created START WITH 1 INCREMENT BY 1;
+CREATE SEQUENCE IF NOT EXISTS seq_consent_grants_created START WITH 1 INCREMENT BY 1;
+CREATE SEQUENCE IF NOT EXISTS seq_grant_revocation_events_created START WITH 1 INCREMENT BY 1;
+CREATE SEQUENCE IF NOT EXISTS seq_rights_requests_created START WITH 1 INCREMENT BY 1;
+CREATE SEQUENCE IF NOT EXISTS seq_propagation_tasks_created START WITH 1 INCREMENT BY 1;
+
 CREATE TABLE IF NOT EXISTS roaming_hubs (
     hub_id VARCHAR(128) PRIMARY KEY,
     display_name VARCHAR(255) NOT NULL,
@@ -45,7 +59,7 @@ CREATE TABLE IF NOT EXISTS consent_notices (
     published_by VARCHAR(255) NOT NULL,
     published_at TIMESTAMP WITH TIME ZONE NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    created_sequence BIGINT NOT NULL
+    created_sequence BIGINT NOT NULL UNIQUE
 );
 
 CREATE INDEX IF NOT EXISTS idx_consent_notices_purpose_lang_status
@@ -81,7 +95,7 @@ CREATE TABLE IF NOT EXISTS consent_grants (
     revocation_detail TEXT,
     revoked_by VARCHAR(255),
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    created_sequence BIGINT NOT NULL
+    created_sequence BIGINT NOT NULL UNIQUE
 );
 
 CREATE INDEX IF NOT EXISTS idx_consent_grants_driver_hub_purpose
@@ -106,7 +120,7 @@ CREATE TABLE IF NOT EXISTS grant_revocation_events (
     revoked_at TIMESTAMP WITH TIME ZONE NOT NULL,
     propagation_deadline_at TIMESTAMP WITH TIME ZONE NOT NULL,
     correlation_id VARCHAR(255),
-    created_sequence BIGINT NOT NULL
+    created_sequence BIGINT NOT NULL UNIQUE
 );
 
 CREATE INDEX IF NOT EXISTS idx_grant_revocation_events_seq
@@ -158,7 +172,7 @@ CREATE TABLE IF NOT EXISTS rights_requests (
     legal_due_at TIMESTAMP WITH TIME ZONE NOT NULL,
     resolved_at TIMESTAMP WITH TIME ZONE,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    created_sequence BIGINT NOT NULL
+    created_sequence BIGINT NOT NULL UNIQUE
 );
 
 CREATE INDEX IF NOT EXISTS idx_rights_requests_seq
@@ -194,7 +208,7 @@ CREATE TABLE IF NOT EXISTS propagation_tasks (
     escalated_at TIMESTAMP WITH TIME ZONE,
     escalation_reason TEXT,
     next_attempt_at TIMESTAMP WITH TIME ZONE,
-    created_sequence BIGINT NOT NULL,
+    created_sequence BIGINT NOT NULL UNIQUE,
     CONSTRAINT uq_propagation_tasks_grant_version_hub UNIQUE (grant_id, grant_version, hub_id)
 );
 

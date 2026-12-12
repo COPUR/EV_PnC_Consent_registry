@@ -8,8 +8,6 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -22,12 +20,9 @@ public class JdbcPropagationRepository implements PropagationRepository {
     private final SpringDataPropagationRepository repository;
     private final JdbcAggregateTemplate aggregateTemplate;
     private final TenantSchemaExecutor schemaExecutor;
-    private final ConcurrentMap<TenantId, Object> tenantLocks = new ConcurrentHashMap<>();
 
-    public JdbcPropagationRepository(
-            SpringDataPropagationRepository repository,
-            JdbcAggregateTemplate aggregateTemplate,
-            TenantSchemaExecutor schemaExecutor) {
+    public JdbcPropagationRepository(SpringDataPropagationRepository repository,
+            JdbcAggregateTemplate aggregateTemplate, TenantSchemaExecutor schemaExecutor) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.aggregateTemplate = Objects.requireNonNull(aggregateTemplate, "aggregateTemplate must not be null");
         this.schemaExecutor = Objects.requireNonNull(schemaExecutor, "schemaExecutor must not be null");
@@ -36,30 +31,25 @@ public class JdbcPropagationRepository implements PropagationRepository {
     @Override
     public PropagationTask save(PropagationTask task) {
         Objects.requireNonNull(task, "task must not be null");
-        Object lock = tenantLocks.computeIfAbsent(task.tenantId(), ignored -> new Object());
-        synchronized (lock) {
-            return schemaExecutor.executeInTenantSchema(task.tenantId(), () -> {
-                Optional<PropagationTaskEntity> existing = repository.findById(task.taskId());
-                if (existing.isEmpty()) {
-                    Optional<PropagationTaskEntity> duplicate = repository.findByGrantIdAndGrantVersionAndHubId(
-                            task.grantId(), task.grantVersion(), task.hubId());
-                    if (duplicate.isPresent()) {
-                        return toDomain(task.tenantId(), duplicate.get());
-                    }
+        return schemaExecutor.executeInTenantSchemaLocked(task.tenantId(), "propagation", () -> {
+            Optional<PropagationTaskEntity> existing = repository.findById(task.taskId());
+            if (existing.isEmpty()) {
+                Optional<PropagationTaskEntity> duplicate = repository.findByGrantIdAndGrantVersionAndHubId(
+                        task.grantId(), task.grantVersion(), task.hubId());
+                if (duplicate.isPresent()) {
+                    return toDomain(task.tenantId(), duplicate.get());
                 }
-                long sequence = existing.map(PropagationTaskEntity::createdSequence)
-                        .orElseGet(() -> repository.findTopByOrderByCreatedSequenceDesc()
-                                .map(top -> top.createdSequence() + 1L)
-                                .orElse(1L));
-                PropagationTaskEntity entity = toEntity(task, sequence);
-                if (existing.isPresent()) {
-                    aggregateTemplate.update(entity);
-                } else {
-                    aggregateTemplate.insert(entity);
-                }
-                return task;
-            });
-        }
+            }
+            long sequence = existing.map(PropagationTaskEntity::createdSequence)
+                    .orElseGet(() -> schemaExecutor.nextSequenceValue("seq_propagation_tasks_created"));
+            PropagationTaskEntity entity = toEntity(task, sequence);
+            if (existing.isPresent()) {
+                aggregateTemplate.update(entity);
+            } else {
+                aggregateTemplate.insert(entity);
+            }
+            return task;
+        });
     }
 
     @Override

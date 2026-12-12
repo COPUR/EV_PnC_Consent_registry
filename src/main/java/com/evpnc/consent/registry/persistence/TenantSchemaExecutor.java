@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -18,6 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Component
 public class TenantSchemaExecutor {
+
+    private static final Pattern VALID_SQL_IDENTIFIER = Pattern.compile("^[a-z][a-z0-9_]{0,62}$");
 
     private final TenantSchemaManager schemaManager;
     private final TransactionTemplate transactionTemplate;
@@ -51,6 +54,26 @@ public class TenantSchemaExecutor {
             action.run();
             return null;
         });
+    }
+
+    /** Executes an action inside a tenant transaction while holding a cross-pod row lock on {@code lockScope}. */
+    public <T> T executeInTenantSchemaLocked(TenantId tenantId, String lockScope, Supplier<T> action) {
+        validateIdentifier(lockScope, "lockScope");
+        return executeInTenantSchema(tenantId, () -> {
+            jdbcTemplate.queryForObject(
+                    "SELECT lock_scope FROM tenant_write_locks WHERE lock_scope = ? FOR UPDATE",
+                    String.class, lockScope);
+            return action.get();
+        });
+    }
+
+    /** Allocates the next monotonic value from a tenant-scoped database sequence inside the active transaction. */
+    public long nextSequenceValue(String sequenceName) {
+        Long value = jdbcTemplate.queryForObject(nextSequenceSql(sequenceName), Long.class);
+        if (value == null) {
+            throw new IllegalStateException("Sequence returned null: " + sequenceName);
+        }
+        return value;
     }
 
     private <T> T executeInSchema(String schemaName, Supplier<T> action) {
@@ -91,6 +114,19 @@ public class TenantSchemaExecutor {
             return "SET LOCAL search_path TO " + schemaName + ", public";
         }
         return "SET SCHEMA " + schemaName;
+    }
+
+    String nextSequenceSql(String sequenceName) {
+        validateIdentifier(sequenceName, "sequenceName");
+        return postgresDatabase
+                ? "SELECT nextval('" + sequenceName + "')"
+                : "SELECT NEXT VALUE FOR " + sequenceName;
+    }
+
+    private static void validateIdentifier(String identifier, String label) {
+        if (identifier == null || !VALID_SQL_IDENTIFIER.matcher(identifier).matches()) {
+            throw new IllegalArgumentException("Invalid SQL " + label + ": " + identifier);
+        }
     }
 
     private void applySchema(String schemaName) {

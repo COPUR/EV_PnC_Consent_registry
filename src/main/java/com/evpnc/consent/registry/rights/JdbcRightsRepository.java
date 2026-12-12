@@ -9,8 +9,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -25,7 +23,6 @@ public class JdbcRightsRepository implements RightsRepository {
     private final JdbcAggregateTemplate aggregateTemplate;
     private final TenantSchemaExecutor schemaExecutor;
     private final JdbcJsonCodec jsonCodec;
-    private final ConcurrentMap<TenantId, Object> tenantLocks = new ConcurrentHashMap<>();
 
     public JdbcRightsRepository(SpringDataRightsRepository rightsRepository,
             SpringDataRightsIdempotencyRepository idempotencyRepository,
@@ -41,30 +38,26 @@ public class JdbcRightsRepository implements RightsRepository {
     @Override
     public RightsRequest save(RightsRequest request) {
         Objects.requireNonNull(request, "request must not be null");
-        Object lock = tenantLocks.computeIfAbsent(request.tenantId(), ignored -> new Object());
-        synchronized (lock) {
-            schemaExecutor.executeInTenantSchemaVoid(request.tenantId(), () -> {
-                Optional<RightsRequestEntity> existing = rightsRepository.findById(request.requestId());
-                long sequence = existing.map(RightsRequestEntity::createdSequence)
-                        .orElseGet(() -> rightsRepository.findTopByOrderByCreatedSequenceDesc()
-                                .map(top -> top.createdSequence() + 1L).orElse(1L));
-                RightsRequestEntity entity = new RightsRequestEntity(request.requestId(), request.version(),
-                        request.driverRef(), request.rightType().name(), request.status().name(),
-                        jsonCodec.writeUuidCollection(request.targetGrantIds()),
-                        jsonCodec.writeUuidCollection(request.revokedGrantIds()), request.reason(),
-                        request.preferredLanguage(), request.channel().name(), request.handledBy(),
-                        request.resolutionSummary(), JdbcTimeMapper.toOffsetDateTime(request.submittedAt()),
-                        JdbcTimeMapper.toOffsetDateTime(request.targetDueAt()),
-                        JdbcTimeMapper.toOffsetDateTime(request.legalDueAt()),
-                        JdbcTimeMapper.toOffsetDateTime(request.resolvedAt()),
-                        JdbcTimeMapper.toOffsetDateTime(request.updatedAt()), sequence);
-                if (existing.isPresent()) {
-                    aggregateTemplate.update(entity);
-                } else {
-                    aggregateTemplate.insert(entity);
-                }
-            });
-        }
+        schemaExecutor.executeInTenantSchemaVoid(request.tenantId(), () -> {
+            Optional<RightsRequestEntity> existing = rightsRepository.findById(request.requestId());
+            long sequence = existing.map(RightsRequestEntity::createdSequence)
+                    .orElseGet(() -> schemaExecutor.nextSequenceValue("seq_rights_requests_created"));
+            RightsRequestEntity entity = new RightsRequestEntity(request.requestId(), request.version(),
+                    request.driverRef(), request.rightType().name(), request.status().name(),
+                    jsonCodec.writeUuidCollection(request.targetGrantIds()),
+                    jsonCodec.writeUuidCollection(request.revokedGrantIds()), request.reason(),
+                    request.preferredLanguage(), request.channel().name(), request.handledBy(),
+                    request.resolutionSummary(), JdbcTimeMapper.toOffsetDateTime(request.submittedAt()),
+                    JdbcTimeMapper.toOffsetDateTime(request.targetDueAt()),
+                    JdbcTimeMapper.toOffsetDateTime(request.legalDueAt()),
+                    JdbcTimeMapper.toOffsetDateTime(request.resolvedAt()),
+                    JdbcTimeMapper.toOffsetDateTime(request.updatedAt()), sequence);
+            if (existing.isPresent()) {
+                aggregateTemplate.update(entity);
+            } else {
+                aggregateTemplate.insert(entity);
+            }
+        });
         return request;
     }
 

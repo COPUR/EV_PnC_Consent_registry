@@ -12,5 +12,8 @@ public interface SpringDataNoticeRepository extends ListCrudRepository<ConsentNo
 
     List<ConsentNoticeEntity> findAllByOrderByCreatedSequenceDesc();
 
-    Optional<ConsentNoticeEntity> findTopByOrderByCreatedSequenceDesc();
+    List<ConsentNoticeEntity> findByPurposeCodeOrderByCreatedSequenceDesc(String purposeCode);
+
+    Optional<ConsentNoticeEntity> findTopByPurposeCodeAndLanguageAndStatusOrderByCreatedSequenceDesc(
+            String purposeCode, String language, String status);
 }

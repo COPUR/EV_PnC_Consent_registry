@@ -1,7 +1,6 @@
 package com.evpnc.consent.registry.grants;
 
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.repository.ListCrudRepository;
 
@@ -16,6 +15,4 @@ public interface SpringDataGrantRepository extends ListCrudRepository<ConsentGra
 
     List<ConsentGrantEntity> findByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
             String driverRef, String hubId, String purposeCode);
-
-    Optional<ConsentGrantEntity> findTopByOrderByCreatedSequenceDesc();
 }
