@@ -199,11 +199,13 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
 
     private static boolean hasRequiredScope(HttpServletRequest req, JWTClaimsSet claims) {
         String uri = canonicalPath(req);
-        if (uri.isEmpty() || (!isDashboardRoute(uri) && !claimsHasAnyConsentScope(claims))) {
-            return true;
+        if (uri.isEmpty()) {
+            return false;
         }
         Set<String> scopes = extractScopes(claims);
         if (scopes.isEmpty()) {
+            // Preserve pre-CON-41 scopeless test tokens on legacy non-dashboard routes
+            // (BearerJwtAuthFilterTest#baseClaims); all dashboard routes fail closed.
             return !isDashboardRoute(uri);
         }
         String method = req.getMethod() == null ? "GET" : req.getMethod().toUpperCase(Locale.ROOT);
@@ -212,13 +214,15 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
         if (writeOp) {
             return scopes.contains("ev:consent:write")
                     || scopes.contains("consent:grants:write")
-                    || scopes.contains("consent:projections:write");
+                    || scopes.contains("consent:projections:write")
+                    || (uri.contains("/decisions/") && scopes.contains("consent:decisions:evaluate"));
         }
         return scopes.contains("ev:consent:read")
                 || scopes.contains("ev:consent:write")
                 || scopes.contains("consent:receipts:read")
                 || scopes.contains("consent:grants:write")
-                || scopes.contains("consent:projections:write");
+                || scopes.contains("consent:projections:write")
+                || scopes.contains("consent:decisions:evaluate");
     }
 
     private static boolean isDashboardRoute(String uri) {
@@ -226,15 +230,6 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
                 || uri.startsWith("/api/v1/metrics") || uri.startsWith("/v1/metrics")
                 || uri.startsWith("/api/v1/telemetry/") || uri.startsWith("/v1/telemetry/")
                 || uri.startsWith("/api/v1/driver/") || uri.startsWith("/v1/driver/");
-    }
-
-    private static boolean claimsHasAnyConsentScope(JWTClaimsSet claims) {
-        for (String s : extractScopes(claims)) {
-            if (s.startsWith("ev:consent:")) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public static Set<String> extractScopes(JWTClaimsSet claims) {

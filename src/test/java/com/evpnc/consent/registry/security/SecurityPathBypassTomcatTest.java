@@ -136,7 +136,9 @@ class SecurityPathBypassTomcatTest {
         for (String driverPath : new String[] {
                 "/api/v1/%64river/wallet-caps/wallet-ae-xbk-0091",
                 "/api/v1/driver;x=1/wallet-caps/wallet-ae-xbk-0091",
-                "/api/v1/%6d%65trics"
+                "/api/v1/%6d%65trics",
+                "/api/v1/grants",
+                "/api/v1/propagation/tasks"
         }) {
             HttpResponse<String> resp = http.send(HttpRequest.newBuilder()
                     .uri(URI.create("http://127.0.0.1:" + port + driverPath))
@@ -145,6 +147,16 @@ class SecurityPathBypassTomcatTest {
                     .GET().build(), HttpResponse.BodyHandlers.ofString());
             assertThat(resp.statusCode()).as("Insufficient scope GET %s must fail", driverPath).isEqualTo(403);
         }
+
+        HttpResponse<String> forwardedResp = http.send(HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/metrics"))
+                .header("X-Forwarded-Prefix", "/actuator/health")
+                .header("X-Tenant-Id", tenant)
+                .header("X-Principal-Role", "ADMIN")
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(forwardedResp.statusCode())
+                .as("X-Forwarded-Prefix spoofing must still require Bearer JWT")
+                .isEqualTo(401);
 
         String rolelessProjectionToken = mintJwt("svc-proj", tenant, null, "consent:projections:write");
         for (String propPath : new String[] {
