@@ -38,6 +38,48 @@ public final class DeterministicEventId {
                 + req(status, "status").toUpperCase(Locale.ROOT));
     }
 
+    public static UUID forGrantEventLogged(String tenantId, UUID grantId, int version, String eventType) {
+        Objects.requireNonNull(grantId, "grantId must not be null");
+        if (version < 1) {
+            throw new IllegalArgumentException("version must be >= 1");
+        }
+        return fromCanonical("ev.consent.grant-event-logged.v1|"
+                + req(tenantId, "tenantId").toLowerCase(Locale.ROOT) + "|"
+                + grantId.toString().toLowerCase(Locale.ROOT) + "|" + version + "|"
+                + req(eventType, "eventType").toUpperCase(Locale.ROOT));
+    }
+
+    public static UUID forSafeguardChanged(String tenantId, UUID safeguardId, int version, String status) {
+        Objects.requireNonNull(safeguardId, "safeguardId must not be null");
+        if (version < 1) {
+            throw new IllegalArgumentException("version must be >= 1");
+        }
+        return fromCanonical("ev.consent.safeguard-changed.v1|"
+                + req(tenantId, "tenantId").toLowerCase(Locale.ROOT) + "|"
+                + safeguardId.toString().toLowerCase(Locale.ROOT) + "|" + version + "|"
+                + req(status, "status").toUpperCase(Locale.ROOT));
+    }
+
+    public static UUID forNoticePublished(String tenantId, UUID noticeId, String noticeVersion, String status) {
+        Objects.requireNonNull(noticeId, "noticeId must not be null");
+        return fromCanonical("ev.consent.notice-published.v1|"
+                + req(tenantId, "tenantId").toLowerCase(Locale.ROOT) + "|"
+                + noticeId.toString().toLowerCase(Locale.ROOT) + "|"
+                + req(noticeVersion, "noticeVersion") + "|"
+                + req(status, "status").toUpperCase(Locale.ROOT));
+    }
+
+    public static UUID forRightsRequestChanged(String tenantId, UUID requestId, int version, String status) {
+        Objects.requireNonNull(requestId, "requestId must not be null");
+        if (version < 1) {
+            throw new IllegalArgumentException("version must be >= 1");
+        }
+        return fromCanonical("ev.consent.rights-request-changed.v1|"
+                + req(tenantId, "tenantId").toLowerCase(Locale.ROOT) + "|"
+                + requestId.toString().toLowerCase(Locale.ROOT) + "|" + version + "|"
+                + req(status, "status").toUpperCase(Locale.ROOT));
+    }
+
     public static UUID fromCanonical(String canonicalInput) {
         String checked = req(canonicalInput, "canonicalInput");
         try {

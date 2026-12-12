@@ -53,11 +53,13 @@ public class GrantService {
     private final Clock clock;
     private static final int LOCK_STRIPES = 64;
     private static final String DEFAULT_GRANT_CHANGED_TOPIC = "ev.consent.grant-changed.v1";
+    private static final String DEFAULT_GRANT_EVENT_LOGGED_TOPIC = "ev.consent.grant-event-logged.v1";
 
     private final DecisionProjectionPublisher projectionPublisher;
     private final OutboxRepository outboxRepository;
     private final ObjectMapper objectMapper;
     private final String grantChangedTopic;
+    private final String grantEventLoggedTopic;
     private final int outboxMaxAttempts;
     private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
     private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
@@ -73,6 +75,18 @@ public class GrantService {
         this(g, c, s, r, n, p, t, clock, proj, Optional.empty(), Optional.empty(), DEFAULT_GRANT_CHANGED_TOPIC, 0);
     }
 
+    public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
+            SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
+            PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            String grantChangedTopic,
+            int outboxMaxAttempts) {
+        this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
+                propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
+                objectMapper, grantChangedTopic, DEFAULT_GRANT_EVENT_LOGGED_TOPIC, outboxMaxAttempts);
+    }
+
     @Autowired
     public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
             SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
@@ -80,6 +94,8 @@ public class GrantService {
             Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
             @Value("${registry.kafka.topics.grant-changed:ev.consent.grant-changed.v1}") String grantChangedTopic,
+            @Value("${registry.kafka.topics.grant-event-logged:ev.consent.grant-event-logged.v1}")
+            String grantEventLoggedTopic,
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService");
@@ -94,6 +110,8 @@ public class GrantService {
         this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
         this.grantChangedTopic = (grantChangedTopic == null || grantChangedTopic.isBlank())
                 ? DEFAULT_GRANT_CHANGED_TOPIC : grantChangedTopic.trim();
+        this.grantEventLoggedTopic = (grantEventLoggedTopic == null || grantEventLoggedTopic.isBlank())
+                ? DEFAULT_GRANT_EVENT_LOGGED_TOPIC : grantEventLoggedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
@@ -404,6 +422,21 @@ public class GrantService {
         OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
                 grant.grantId(), grant.version(), grant.driverRef(), eventId, eventType,
                 grantChangedTopic, key, payload, corr, grant.grantId(), outboxMaxAttempts, occurredAt);
+
+        String logEventType = "REVOKED".equals(status) ? "GrantRevoked" : "GrantCreated";
+        UUID logEventId = DeterministicEventId.forGrantEventLogged(
+                tenantValue, grant.grantId(), grant.version(), logEventType);
+        Map<String, Object> logPayload = OutboxSupport.orderedMap(
+                "eventId", logEventId, "eventType", logEventType, "eventVersion", 1, "occurredAt", occurredAt,
+                "tenantId", tenantValue, "grantId", grant.grantId(),
+                "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
+                "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
+                "dataCategories", List.copyOf(grant.dataCategories()), "status", status,
+                "receiptId", grant.latestReceiptId(), "reasonCode", reasonCode, "initiatedBy", initiatedBy,
+                "correlationId", corr, "updatedAt", grant.updatedAt());
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
+                grant.grantId(), grant.version(), grant.driverRef(), logEventId, logEventType,
+                grantEventLoggedTopic, key, logPayload, corr, grant.grantId(), outboxMaxAttempts, occurredAt);
     }
 
     private void flushPendingRevocationProjection(ConsentGrant grant) {

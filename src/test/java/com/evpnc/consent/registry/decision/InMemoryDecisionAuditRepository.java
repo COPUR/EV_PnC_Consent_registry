@@ -10,12 +10,10 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link DecisionAuditRepository} maintaining per-tenant SHA-256 hash chains.
+ * Thread-safe in-memory {@link DecisionAuditRepository} test double maintaining per-tenant SHA-256 chains.
  */
-@Repository
 public class InMemoryDecisionAuditRepository implements DecisionAuditRepository {
 
     public static final String GENESIS_PREV_HASH = "0".repeat(64);

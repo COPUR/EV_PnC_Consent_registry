@@ -65,14 +65,19 @@ class OutboxControllerTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.deliveredCount").value(1));
         getReq(mockMvc, "/v1/outbox/status?driverRef=drv_outbox_it_01", t).andExpect(status().isOk())
                 .andExpect(jsonPath("$.service").value("registry"))
-                .andExpect(jsonPath("$.pendingCount").value(3)).andExpect(jsonPath("$.unpublishedCount").value(3));
+                .andExpect(jsonPath("$.pendingCount").value(5)).andExpect(jsonPath("$.unpublishedCount").value(5));
         MvcResult ev = getReq(mockMvc,
                 "/api/v1/outbox/events?status=PENDING,IN_FLIGHT,FAILED_RETRYABLE&driverRef=drv_outbox_it_01", t)
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(3))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(5))
                 .andExpect(jsonPath("$[0].eventType").value("RoamingGrantActive"))
-                .andExpect(jsonPath("$[1].eventType").value("RoamingGrantRevoked"))
-                .andExpect(jsonPath("$[2].topic").value("ev.consent.revocation-propagation.v1")).andReturn();
-        assertThat(objectMapper.readValue(ev.getResponse().getContentAsString(), List.class)).hasSize(3);
+                .andExpect(jsonPath("$[1].eventType").value("GrantCreated"))
+                .andExpect(jsonPath("$[2].eventType").value("RoamingGrantRevoked"))
+                .andExpect(jsonPath("$[3].eventType").value("GrantRevoked"))
+                .andExpect(jsonPath("$[4].topic").value("ev.consent.revocation-propagation.v1")).andReturn();
+        assertThat(objectMapper.readValue(ev.getResponse().getContentAsString(), List.class)).hasSize(5);
+        getReq(mockMvc, "/v1/outbox/events?topic=ev.consent.safeguard-changed.v1", t)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].eventType").value("SafeguardRegistered"));
         getReq(mockMvc, "/v1/outbox/events?driverRef=drv_outbox_it_01", other)
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         mockMvc.perform(get("/v1/outbox/events").header("X-Tenant-Id", t).header("X-Principal-Role", "DRIVER")

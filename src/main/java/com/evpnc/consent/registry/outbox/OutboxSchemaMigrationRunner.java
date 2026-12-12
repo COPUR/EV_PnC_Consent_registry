@@ -18,6 +18,7 @@ import org.springframework.jdbc.datasource.DataSourceUtils;
 public final class OutboxSchemaMigrationRunner {
 
     static final String V1_SCRIPT = "/db/migration/V1__consent_outbox_events.sql";
+    static final String V2_SCRIPT = "/db/migration/V2__expand_outbox_aggregate_types.sql";
     private static final Logger log = LoggerFactory.getLogger(OutboxSchemaMigrationRunner.class);
 
     private OutboxSchemaMigrationRunner() { }
@@ -25,6 +26,12 @@ public final class OutboxSchemaMigrationRunner {
     /** Applies the versioned outbox DDL migration script idempotently inside a transaction. */
     public static void migrate(DataSource dataSource) {
         migrate(dataSource, V1_SCRIPT);
+    }
+
+    /** Applies V1 and V2 outbox DDL migrations idempotently inside transactions. */
+    public static void migrateAll(DataSource dataSource) {
+        migrate(dataSource, V1_SCRIPT);
+        migrate(dataSource, V2_SCRIPT);
     }
 
     static void migrate(DataSource dataSource, String scriptResource) {

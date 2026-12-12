@@ -27,6 +27,8 @@ import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:prop_multi_it;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
+                + "CASE_INSENSITIVE_IDENTIFIERS=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1",
         "CON_BOOTSTRAP_TENANT_ID=tr-evpnc-emsp-01",
         "CON_ROAMING_PARTNERS=hubject,gireve",
         "CON_REVOCATION_SLA_SECONDS=1",

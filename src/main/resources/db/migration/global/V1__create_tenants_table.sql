@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS tenants (
+    tenant_id VARCHAR(64) PRIMARY KEY,
+    schema_name VARCHAR(63) NOT NULL UNIQUE,
+    display_name VARCHAR(255) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL
+);

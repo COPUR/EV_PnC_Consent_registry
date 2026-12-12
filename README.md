@@ -17,7 +17,7 @@ RC-CAT-*, RC-GRANT-*, RC-REC-*, RC-REV-*, RC-RIGHTS-*, RC-LEGAL-*, RC-TEN-* (see
 
 ## Tech stack
 
-Java 26 (`JavaLanguageVersion.of(26)`), Spring Boot `4.1.2`, Gradle `9.8.2`, Checkstyle (`maxWarnings = 0`), zero Kotlin (`ADR-0012 rev 0.4`); PostgreSQL and Kafka outbox relay planned for Wave 2.
+Java 26 (`JavaLanguageVersion.of(26)`), Spring Boot `4.1.2`, Spring Data JDBC, Flyway, PostgreSQL (tenant-scoped schemas), Gradle `9.8.2`, Checkstyle (`maxWarnings = 0`), zero Kotlin (`ADR-0012 rev 0.4`); Kafka outbox relay and HSM/KMS signing planned for next waves.
 
 ## Infrastructure (BOM)
 
@@ -29,12 +29,12 @@ Stateless API pods scale horizontally; PostgreSQL partitioned by tenant when a s
 
 ## Run and test
 
-Needs JDK 26 (Gradle downloads JDK 26 if it is missing).
+Needs JDK 26 (Gradle downloads JDK 26 if it is missing). Set `REGISTRY_DB_URL`, `REGISTRY_DB_USERNAME`, and `REGISTRY_DB_PASSWORD` for PostgreSQL runtime (`bootRun`); tests use H2 in PostgreSQL compatibility mode with Flyway migrations.
 
 ```bash
-./gradlew bootRun   # starts the API on http://localhost:8080
+./gradlew bootRun   # starts the API on http://localhost:8080 (requires PostgreSQL)
 curl http://localhost:8080/actuator/health
-./gradlew check     # lint (Checkstyle) and tests, including the end-to-end smoke test
+./gradlew check     # lint (Checkstyle) and tests, including Flyway tenant-schema and smoke tests
 ```
 
 CI (`.github/workflows/ci.yml`) runs `./gradlew check` on every pull request; the secrets scan runs in `auditor.yml`.
@@ -45,7 +45,7 @@ Owning squad: **CON Consent** (consent-agent, Kaneo board CON) · Backend team A
 
 ## Status
 
-Modular monolith core implemented with in-memory repositories and comprehensive JUnit 5 integration/unit test coverage (PostgreSQL, Kafka outbox relay, and HSM/KMS integrations remain planned for production readiness):
+Modular monolith core implemented with Spring Data JDBC + PostgreSQL tenant-scoped schemas (Flyway-migrated `registry_global` control-plane schema + per-tenant `tenant_*` schemas) and JUnit 5 integration/unit test coverage (Kafka outbox relay and HSM/KMS integrations remain planned):
 
 - `tenancy`: tenant isolation (`X-Tenant-Id`), principal scoping, and role enforcement (`DRIVER`, `EMSP_SERVICE`, `DPO`, `ADMIN`).
 - `catalogue`: tenant-scoped roaming hubs and processing purposes (`/api/v1/catalogue/hubs`, `/api/v1/catalogue/purposes`).
@@ -55,6 +55,7 @@ Modular monolith core implemented with in-memory repositories and comprehensive 
 - `decision`: fail-closed Policy Decision Point (PDP) with TTL bounding and hash-chained decision audit records (`/api/v1/decisions/evaluate`, `/api/v1/decisions/audit`).
 - `rights`: KVKK Art. 11 data-subject rights requests (`ACCESS`, `RECTIFICATION`, `ERASURE`, `WITHDRAWAL`, `OBJECTION`) with automatic active grant revocation on `ERASURE`/`WITHDRAWAL` resolution (`/api/v1/rights/requests`, `/api/v1/rights/requests/{requestId}/resolve`).
 - `propagation`: roaming-hub revocation propagation queue with 15-minute SLA (`dueAt`), retry/dead-letter transitions, dispatch, and acknowledgement (`/api/v1/propagation/tasks`, `/api/v1/propagation/dispatch`, `/api/v1/propagation/tasks/{taskId}/ack`).
+- `mandate`: EV-J family-local autonomous agent mandates, per-vehicle/day/month spend caps, counterparty allow-lists, per-agent kill switches, and guarded MCP tool server ([`openapi/ev-mandate-mcp-v1.yaml`](openapi/ev-mandate-mcp-v1.yaml): `/v1/mandates`, `/v1/agents/{agentId}/kill-switch`, `/v1/mcp/tools`, `/v1/mcp/tools/{toolName}/invoke`).
 
 ## License
 

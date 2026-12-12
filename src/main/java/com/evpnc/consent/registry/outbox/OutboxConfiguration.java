@@ -45,14 +45,23 @@ public class OutboxConfiguration {
     OutboxRepository outboxRepository(Clock clock, ObjectProvider<DataSource> dataSourceProvider,
             @Value("${registry.storage.database-required:false}") boolean databaseRequired) {
         DataSource dataSource = dataSourceProvider.getIfAvailable();
-        if (dataSource == null) {
+        if (dataSource == null || (!databaseRequired && isH2DataSource(dataSource))) {
             if (databaseRequired) {
                 throw new IllegalStateException("DATABASE_URL required when DATABASE_REQUIRED=true");
             }
             return new InMemoryOutboxRepository(clock);
         }
-        OutboxSchemaMigrationRunner.migrate(dataSource);
+        OutboxSchemaMigrationRunner.migrateAll(dataSource);
         return new PostgresOutboxRepository(dataSource, clock);
+    }
+
+    private static boolean isH2DataSource(DataSource dataSource) {
+        try (var conn = dataSource.getConnection()) {
+            var meta = conn.getMetaData();
+            return meta != null && "H2".equalsIgnoreCase(meta.getDatabaseProductName());
+        } catch (Exception ex) {
+            return false;
+        }
     }
 
     @Bean

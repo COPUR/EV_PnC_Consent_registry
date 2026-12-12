@@ -6,12 +6,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.springframework.stereotype.Repository;
 
 /**
- * Thread-safe in-memory {@link SafeguardRepository} scoped strictly by {@link TenantId}.
+ * Thread-safe in-memory {@link SafeguardRepository} test double scoped strictly by {@link TenantId}.
  */
-@Repository
 public class InMemorySafeguardRepository implements SafeguardRepository {
 
     private final ConcurrentMap<TenantHubKey, SafeguardRecord> records = new ConcurrentHashMap<>();

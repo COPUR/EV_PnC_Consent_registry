@@ -11,13 +11,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import org.springframework.stereotype.Repository;
 
 /**
- * In-memory {@link CatalogueRepository} containing frozen canonical v1 roaming hubs/purposes
+ * In-memory {@link CatalogueRepository} test double containing frozen canonical v1 roaming hubs/purposes
  * plus strictly tenant-isolated overrides and custom entries (RC-CAT-001..003).
  */
-@Repository
 public class InMemoryCatalogueRepository implements CatalogueRepository {
 
     private static final TenantId CANONICAL_SCOPE = TenantId.of("canonical-v1");
