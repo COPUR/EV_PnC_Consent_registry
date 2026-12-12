@@ -23,6 +23,7 @@ import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -413,6 +414,7 @@ public class GrantService {
                 "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
                 "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
                 "purposes", List.of(grant.purposeCode()), "dataCategories", List.copyOf(grant.dataCategories()),
+                "source", grant.source().name(),
                 "status", status, "safeguardId", grant.safeguardId(), "receiptId", grant.latestReceiptId(),
                 "grantedAt", grant.grantedAt(), "expiresAt", grant.expiresAt(), "revokedAt", grant.revokedAt(),
                 "reasonCode", reasonCode, "initiatedBy", initiatedBy,
@@ -501,7 +503,29 @@ public class GrantService {
                 driverRef,
                 hubId,
                 purposeCode);
-        return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
+        if (matches.isEmpty()) {
+            return Optional.empty();
+        }
+        for (ConsentGrant candidate : matches) {
+            if (candidate.source() == ConsentSource.EDEVLET_BRIDGE
+                    && candidate.status() == GrantStatus.ACTIVE) {
+                break;
+            }
+            if (candidate.status() == GrantStatus.REVOKED
+                    && candidate.revocationReason() == RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED) {
+                return Optional.of(candidate);
+            }
+        }
+        Map<ConsentSource, ConsentGrant> latestPerSource = new LinkedHashMap<>();
+        for (ConsentGrant candidate : matches) {
+            latestPerSource.putIfAbsent(candidate.source(), candidate);
+        }
+        for (ConsentGrant latestBySource : latestPerSource.values()) {
+            if (latestBySource.status() == GrantStatus.REVOKED) {
+                return Optional.of(latestBySource);
+            }
+        }
+        return Optional.of(matches.get(0));
     }
 
     public boolean hasActiveGrantForOtherPurpose(
