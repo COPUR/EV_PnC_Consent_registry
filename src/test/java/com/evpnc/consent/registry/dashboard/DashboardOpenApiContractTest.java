@@ -9,8 +9,11 @@ import com.evpnc.consent.registry.dashboard.web.TelemetryFreshnessController;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,7 @@ import org.yaml.snakeyaml.Yaml;
 
 class DashboardOpenApiContractTest {
 
+    private static final Pattern CLIENT_REQUEST_PATTERN = Pattern.compile("requestJson<\"([^\"]+)\"");
     private static final Pattern STRICT_TRACEPARENT_SCHEMA_PATTERN =
             Pattern.compile("\\^00-\\(\\?!0\\{32\\}\\)");
 
@@ -120,5 +124,48 @@ class DashboardOpenApiContractTest {
                 .contains("EV-KPI-05")
                 .contains("openapi/ev-dashboard-v1.yaml")
                 .contains("zeroMapResponsesInControllers: true");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void typedUiClientMatchesOpenApi31AndMeetsDomSecurity() throws Exception {
+        Map<String, Object> openApi = new Yaml().load(Files.readString(Path.of("openapi/ev-dashboard-v1.yaml")));
+        Set<String> declaredPaths = ((Map<String, Object>) openApi.get("paths")).keySet();
+
+        String generatedDts = Files.readString(Path.of("ui/src/generated/openapi.d.ts"));
+        for (String declared : declaredPaths) {
+            assertThat(generatedDts)
+                    .as("Generated openapi.d.ts must declare %s", declared)
+                    .contains("\"" + declared + "\"");
+        }
+
+        String clientTs = Files.readString(Path.of("ui/src/client.ts"));
+        Matcher matcher = CLIENT_REQUEST_PATTERN.matcher(clientTs);
+        Set<String> clientEndpoints = new LinkedHashSet<>();
+        while (matcher.find()) {
+            clientEndpoints.add(matcher.group(1));
+        }
+        assertThat(clientEndpoints).isNotEmpty();
+        assertThat(declaredPaths).containsAll(clientEndpoints);
+        assertThat(clientTs)
+                .doesNotContain("X-Principal-Role")
+                .doesNotContain("X-Principal-Id")
+                .doesNotContain("localStorage")
+                .doesNotContain("sessionStorage")
+                .contains("bytes.every((b) => b === 0)");
+
+        int requireAuthFalseCount = clientTs.split("requireAuth: false", -1).length - 1;
+        assertThat(requireAuthFalseCount)
+                .as("Only public /actuator/health may use requireAuth: false")
+                .isEqualTo(1);
+
+        String appTs = Files.readString(Path.of("ui/src/app.ts"));
+        assertThat(appTs)
+                .doesNotContain(".innerHTML")
+                .doesNotContain(".outerHTML")
+                .doesNotContain("insertAdjacentHTML")
+                .doesNotContain("document.write")
+                .doesNotContain("escapeText(")
+                .doesNotContain("fetch(");
     }
 }

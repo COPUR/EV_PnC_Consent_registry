@@ -180,6 +180,9 @@ service-account*.json
 
 # Build, caches, and dependency output
 .next/
+ui/node_modules/
+ui/test-results/
+ui/playwright-report/
 
 # Logs and temp
 logs/
