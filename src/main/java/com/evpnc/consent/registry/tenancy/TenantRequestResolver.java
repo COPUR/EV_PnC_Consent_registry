@@ -117,6 +117,12 @@ public class TenantRequestResolver {
 
     public TenantId resolveTenantOnlyAllowingSuspended(HttpHeaders headers) {
         JWTClaimsSet verifiedClaims = verifiedJwtClaims(currentRequest());
+        if (verifiedClaims == null && authEnabled) {
+            throw new DomainException(
+                    ErrorKind.UNAUTHORIZED,
+                    "MISSING_BEARER_TOKEN",
+                    "Verified Bearer JWT required when authentication is enabled");
+        }
         String rawTenant = headers.getFirst(HEADER_TENANT_ID);
         if ((rawTenant == null || rawTenant.isBlank()) && verifiedClaims != null) {
             rawTenant = stringClaim(verifiedClaims, "tenant_id");

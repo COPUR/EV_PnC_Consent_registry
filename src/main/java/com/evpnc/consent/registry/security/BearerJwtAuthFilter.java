@@ -136,12 +136,26 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
         return rawUri != null && (rawUri.indexOf(';') >= 0 || rawUri.indexOf('%') >= 0 || rawUri.contains(".."));
     }
 
+    private static boolean hasPathTraversal(HttpServletRequest request) {
+        String rawUri = request == null ? null : request.getRequestURI();
+        if (rawUri != null && rawUri.contains("..")) {
+            return true;
+        }
+        String canonical = canonicalPath(request);
+        return canonical.contains("/..") || canonical.equals("..");
+    }
+
     @Override
     protected void doFilterInternal(
             HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws ServletException, IOException {
         if (!enabled) {
             chain.doFilter(req, res);
+            return;
+        }
+        if (hasPathTraversal(req)) {
+            reject(req, res, HttpStatus.BAD_REQUEST, "INVALID_REQUEST_PATH",
+                    "Path traversal segments are not permitted");
             return;
         }
         String auth = req.getHeader(HttpHeaders.AUTHORIZATION);
@@ -204,25 +218,30 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
         }
         Set<String> scopes = extractScopes(claims);
         if (scopes.isEmpty()) {
-            // Preserve pre-CON-41 scopeless test tokens on legacy non-dashboard routes
-            // (BearerJwtAuthFilterTest#baseClaims); all dashboard routes fail closed.
-            return !isDashboardRoute(uri);
+            return false;
         }
         String method = req.getMethod() == null ? "GET" : req.getMethod().toUpperCase(Locale.ROOT);
         boolean writeOp = "POST".equals(method) || "PUT".equals(method)
                 || "PATCH".equals(method) || "DELETE".equals(method);
+        if (isDecisionRoute(uri)) {
+            if (writeOp && scopes.contains("consent:decisions:evaluate")) {
+                return true;
+            }
+        }
         if (writeOp) {
             return scopes.contains("ev:consent:write")
                     || scopes.contains("consent:grants:write")
-                    || scopes.contains("consent:projections:write")
-                    || (uri.contains("/decisions/") && scopes.contains("consent:decisions:evaluate"));
+                    || scopes.contains("consent:projections:write");
         }
         return scopes.contains("ev:consent:read")
                 || scopes.contains("ev:consent:write")
                 || scopes.contains("consent:receipts:read")
                 || scopes.contains("consent:grants:write")
-                || scopes.contains("consent:projections:write")
-                || scopes.contains("consent:decisions:evaluate");
+                || scopes.contains("consent:projections:write");
+    }
+
+    private static boolean isDecisionRoute(String uri) {
+        return uri.startsWith("/api/v1/decisions/") || uri.startsWith("/v1/decisions/");
     }
 
     private static boolean isDashboardRoute(String uri) {

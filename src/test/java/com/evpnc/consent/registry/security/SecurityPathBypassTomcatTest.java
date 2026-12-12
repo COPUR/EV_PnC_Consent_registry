@@ -148,6 +148,41 @@ class SecurityPathBypassTomcatTest {
             assertThat(resp.statusCode()).as("Insufficient scope GET %s must fail", driverPath).isEqualTo(403);
         }
 
+        String scopelessToken = mintJwt("op-scopeless", tenant, "EMSP_SERVICE", null);
+        for (String getPath : new String[] {
+                "/v1/grants",
+                "/api/v1/propagation/tasks",
+                "/api/v1/dashboard/summary"
+        }) {
+            HttpResponse<String> resp = http.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + getPath))
+                    .header("Authorization", "Bearer " + scopelessToken)
+                    .header("X-Tenant-Id", tenant)
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(resp.statusCode()).as("Scopeless JWT GET %s must fail closed", getPath).isEqualTo(403);
+        }
+        for (String postPath : new String[] {
+                "/api/v1/grants",
+                "/api/v1/propagation/dispatch"
+        }) {
+            HttpResponse<String> resp = http.send(HttpRequest.newBuilder()
+                    .uri(URI.create("http://127.0.0.1:" + port + postPath))
+                    .header("Authorization", "Bearer " + scopelessToken)
+                    .header("X-Tenant-Id", tenant)
+                    .POST(HttpRequest.BodyPublishers.noBody())
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(resp.statusCode()).as("Scopeless JWT POST %s must fail closed", postPath).isEqualTo(403);
+        }
+
+        HttpResponse<String> traversalResp = http.send(HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/../v1/metrics"))
+                .header("Authorization", "Bearer " + openidToken)
+                .header("X-Tenant-Id", tenant)
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(traversalResp.statusCode())
+                .as("Path traversal segment must be rejected")
+                .isEqualTo(400);
+
         HttpResponse<String> forwardedResp = http.send(HttpRequest.newBuilder()
                 .uri(URI.create("http://127.0.0.1:" + port + "/api/v1/metrics"))
                 .header("X-Forwarded-Prefix", "/actuator/health")
