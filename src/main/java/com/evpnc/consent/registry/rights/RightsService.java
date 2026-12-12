@@ -5,6 +5,9 @@ import com.evpnc.consent.registry.grants.ConsentSource;
 import com.evpnc.consent.registry.grants.GrantService;
 import com.evpnc.consent.registry.grants.GrantStatus;
 import com.evpnc.consent.registry.grants.RevocationReasonCode;
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
@@ -16,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -23,7 +27,10 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Orchestrates KVKK Art. 11 data-subject rights requests and automatically revokes active
@@ -32,10 +39,16 @@ import org.springframework.stereotype.Service;
 @Service
 public class RightsService {
 
+    private static final String DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC = "ev.consent.rights-request-changed.v1";
+
     private final RightsRepository rightsRepository;
     private final GrantService grantService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String rightsRequestChangedTopic;
+    private final int outboxMaxAttempts;
     private final ConcurrentMap<UUID, Object> requestLocks = new ConcurrentHashMap<>();
 
     public RightsService(
@@ -43,12 +56,32 @@ public class RightsService {
             GrantService grantService,
             TenantScopeService tenantScopeService,
             Clock clock) {
+        this(rightsRepository, grantService, tenantScopeService, clock, Optional.empty(), Optional.empty(),
+                DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC, 0);
+    }
+
+    @Autowired
+    public RightsService(
+            RightsRepository rightsRepository,
+            GrantService grantService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.rights-request-changed:ev.consent.rights-request-changed.v1}")
+            String rightsRequestChangedTopic,
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
         this.rightsRepository = Objects.requireNonNull(rightsRepository, "rightsRepository must not be null");
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
         this.tenantScopeService = Objects.requireNonNull(
                 tenantScopeService,
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.rightsRequestChangedTopic = (rightsRequestChangedTopic == null || rightsRequestChangedTopic.isBlank())
+                ? DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC : rightsRequestChangedTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public SubmitRightsRequestResult submitRequest(SubmitRightsRequestCommand command) {
@@ -118,6 +151,7 @@ public class RightsService {
                     "SUBMIT:" + normalizedKey,
                     new RightsRepository.IdempotencyEntry(fingerprint, created.requestId()));
         }
+        enqueueRightsRequestChanged(created, "RightsRequestSubmitted", null);
         return new SubmitRightsRequestResult(created, true);
     }
 
@@ -227,8 +261,36 @@ public class RightsService {
                         "RESOLVE:" + normalizedKey,
                         new RightsRepository.IdempotencyEntry(fingerprint, updated.requestId()));
             }
+            enqueueRightsRequestChanged(updated, "RightsRequestUpdated", command.correlationId());
             return updated;
         }
+    }
+
+    private void enqueueRightsRequestChanged(RightsRequest request, String eventType, String explicitCorrelationId) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = request.tenantId().value();
+        UUID eventId = DeterministicEventId.forRightsRequestChanged(
+                tenantValue, request.requestId(), request.version(), request.status().name());
+        String corr = (explicitCorrelationId != null && !explicitCorrelationId.isBlank())
+                ? explicitCorrelationId.trim()
+                : OutboxSupport.currentRequestCorrelationId(request.requestId().toString());
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1,
+                "occurredAt", request.updatedAt(), "tenantId", tenantValue,
+                "requestId", request.requestId(), "version", request.version(),
+                "driverRef", request.driverRef(), "rightType", request.rightType().name(),
+                "status", request.status().name(), "targetGrantIds", List.copyOf(request.targetGrantIds()),
+                "revokedGrantIds", List.copyOf(request.revokedGrantIds()),
+                "handledBy", request.handledBy(), "resolutionSummary", request.resolutionSummary(),
+                "targetDueAt", request.targetDueAt(), "legalDueAt", request.legalDueAt(),
+                "resolvedAt", request.resolvedAt(), "correlationId", corr, "updatedAt", request.updatedAt());
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + request.requestId();
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue,
+                OutboxSupport.AGGREGATE_RIGHTS_REQUEST, request.requestId(), request.version(), request.driverRef(),
+                eventId, eventType, rightsRequestChangedTopic, key, payload, corr, null,
+                outboxMaxAttempts, request.updatedAt());
     }
 
     private List<UUID> revokeActiveGrantsForRequest(
