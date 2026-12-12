@@ -83,6 +83,7 @@ Modular monolith core implemented with Spring Data JDBC + PostgreSQL tenant-scop
 ### Point of View (PoV)
 - **Driver:** Reviews active grants, inspects downloadable ISO/IEC TS 27560 signed receipts, sets Plug & Charge spend caps, and executes fail-closed HITL revocation on `360px` mobile screens (`>= 44x44px` touch targets).
 - **Operator:** Monitors `HealthStrip` operational telemetry + `P1-23` CI test health, `EV-KPI-01..05` business targets, EVSE freshness alerts, and dispatches pending hub revocation tasks from desktop (`768px–1440px`) views with `DRY-RUN` / `PUBLISHING OFF` safety guardrails active by default.
+- **Evidence Artifacts:** Desktop (`1280px`) and mobile (`360px`) light/dark Playwright + `@axe-core/playwright` WCAG 2.2 AA screenshots are stored under [`docs/evidence/con-41/`](docs/evidence/con-41/).
 
 ## License
 
