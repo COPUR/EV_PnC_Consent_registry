@@ -118,7 +118,9 @@ public class EudiIdentityService {
                             "Idempotency-Key already bound to a different EUDI PID binding payload");
                 }
                 if (idem.get().rejected()) {
-                    return BindTxResult.rejected(idem.get().rejectionCode(), idem.get().rejectionMessage());
+                    ErrorKind kind = idem.get().rejectionErrorKind() == null
+                            ? ErrorKind.FORBIDDEN : ErrorKind.valueOf(idem.get().rejectionErrorKind());
+                    return BindTxResult.rejected(idem.get().rejectionCode(), idem.get().rejectionMessage(), kind);
                 }
                 EudiPidBinding existing = repo.findBinding(tenantId, idem.get().bindingId()).orElseThrow(
                         () -> new DomainException(ErrorKind.NOT_FOUND, "EUDI_BINDING_NOT_FOUND", "Missing binding"));
@@ -136,7 +138,7 @@ public class EudiIdentityService {
                         cmd.mandateId(), null, null, now, now);
                 repo.saveBinding(binding);
                 repo.saveIdempotency(tenantId, new EudiIdempotencyEntity(
-                        scopedKey, fp, bindingId, false, null, null, ""));
+                        scopedKey, fp, bindingId, false, null, null, null, ""));
                 enqueueEudiEvent(tenantId, binding, "EudiPidBound", correlationId, traceparent, now);
                 return BindTxResult.bound(toView(binding, traceparent), true);
             } catch (DomainException ex) {
@@ -146,7 +148,8 @@ public class EudiIdentityService {
                         ex.getErrorCode(), cmd.mandateId(), null, null, now, now);
                 repo.saveBinding(rejected);
                 repo.saveIdempotency(tenantId, new EudiIdempotencyEntity(
-                        scopedKey, fp, bindingId, true, ex.getErrorCode(), ex.getMessage(), ""));
+                        scopedKey, fp, bindingId, true, ex.getErrorKind().name(),
+                        ex.getErrorCode(), ex.getMessage(), ""));
                 enqueueEudiEvent(tenantId, rejected, "EudiPidRejected", correlationId, traceparent, now);
                 return BindTxResult.rejected(ex.getErrorCode(), ex.getMessage(), ex.getErrorKind());
             }

@@ -280,7 +280,7 @@ components:
           type: string
           maxLength: 128
         mandateId:
-          type: string
+          type: ["string", "null"]
           format: uuid
     EudiPidBindingResponse:
       type: object

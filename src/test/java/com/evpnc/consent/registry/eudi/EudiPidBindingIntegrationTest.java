@@ -199,6 +199,21 @@ class EudiPidBindingIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("EUDI_KB_JWT_AUDIENCE_INVALID"));
 
+        // Replay of 400 BAD_REQUEST rejection preserves HTTP 400 status
+        String bad400Body = objectMapper.writeValueAsString(Map.of(
+                "driverRef", driver, "emaid", "TR-EVP-C00038-3",
+                "sdJwtPresentation", "malformed-sd-jwt", "nonce", "n400"));
+        mockMvc.perform(post("/v1/identity/eudi/bindings")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-eudi-bad400")
+                        .contentType(MediaType.APPLICATION_JSON).content(bad400Body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("EUDI_PRESENTATION_MALFORMED"));
+        mockMvc.perform(post("/v1/identity/eudi/bindings")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-eudi-bad400")
+                        .contentType(MediaType.APPLICATION_JSON).content(bad400Body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("EUDI_PRESENTATION_MALFORMED"));
+
         // 4. Get, list, IDOR GET, and idempotent revoke binding
         mockMvc.perform(get("/v1/identity/eudi/bindings/" + bindingId)
                         .header("X-Tenant-Id", tenant)
@@ -217,7 +232,7 @@ class EudiPidBindingIntegrationTest {
                         .header("X-Principal-Role", "DRIVER")
                         .header("X-Principal-Id", driver))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.length()").value(2));
+                .andExpect(jsonPath("$.length()").value(3));
         mockMvc.perform(post("/v1/identity/eudi/bindings/" + bindingId + "/revoke")
                         .header("X-Tenant-Id", tenant)
                         .header("traceparent", traceparent)
@@ -243,7 +258,7 @@ class EudiPidBindingIntegrationTest {
         JsonNode headers = objectMapper.readTree(events.getFirst().headersJson());
         assertThat(headers.get("traceparent").asString()).isEqualTo(traceparent);
         assertThat(headers.get("mandateid").asString()).startsWith("mnd-");
-        assertThat(eudiRepository.findBindings(TenantId.of(tenant), driver)).hasSize(2);
+        assertThat(eudiRepository.findBindings(TenantId.of(tenant), driver)).hasSize(3);
     }
 
     private String buildSdJwt(ECKey issuerKey, ECKey holderKey, String issuerId, String aud, String nonce,

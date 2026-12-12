@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS eudi_idempotency_entries (
     fingerprint TEXT NOT NULL,
     binding_id UUID NOT NULL,
     rejected BOOLEAN NOT NULL,
+    rejection_error_kind VARCHAR(32),
     rejection_code VARCHAR(64),
     rejection_message TEXT,
     response_json TEXT

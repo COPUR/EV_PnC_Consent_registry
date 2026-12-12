@@ -12,6 +12,7 @@ public record EudiIdempotencyEntity(
         @Column("fingerprint") String fingerprint,
         @Column("binding_id") UUID bindingId,
         @Column("rejected") boolean rejected,
+        @Column("rejection_error_kind") String rejectionErrorKind,
         @Column("rejection_code") String rejectionCode,
         @Column("rejection_message") String rejectionMessage,
         @Column("response_json") String responseJson) {
