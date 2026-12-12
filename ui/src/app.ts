@@ -419,6 +419,22 @@ async function optionalOperatorCall<T>(fn: () => Promise<T>): Promise<T | undefi
   }
 }
 
+async function optionalWalletCapsCall(walletId: string): Promise<DriverWalletCapsResponse | undefined> {
+  try {
+    return await client.getDriverWalletCaps(walletId);
+  } catch (err) {
+    if (err instanceof ApiClientError && (err.status === 403 || err.status === 404)) {
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+function renderMissingWalletCaps(walletId: string): void {
+  byId<HTMLElement>("wallet-caps-status").textContent =
+    `No spend-cap profile saved yet for ${walletId} — enter limits and click Save Spend Caps.`;
+}
+
 async function refreshAllData(): Promise<void> {
   hideAlert();
   const health = await client.getHealth();
@@ -433,7 +449,7 @@ async function refreshAllData(): Promise<void> {
     optionalOperatorCall(() => client.getOperationalMetrics()),
     client.getDashboardSummary(),
     optionalOperatorCall(() => client.getChargerFreshness()),
-    optionalOperatorCall(() => client.getDriverWalletCaps(walletId)),
+    optionalWalletCapsCall(walletId),
     client.listGrants(),
     optionalOperatorCall(() => client.listPropagationTasks()),
   ]);
@@ -452,6 +468,8 @@ async function refreshAllData(): Promise<void> {
   renderKpiCards(summary);
   if (walletCaps) {
     renderWalletCaps(walletCaps);
+  } else {
+    renderMissingWalletCaps(walletId);
   }
   renderGrants(grants);
   renderSessions(summary);
@@ -541,8 +559,12 @@ function initializeUi(): void {
     }
     const walletId = (ev.target as HTMLSelectElement).value;
     try {
-      const caps = await client.getDriverWalletCaps(walletId);
-      renderWalletCaps(caps);
+      const caps = await optionalWalletCapsCall(walletId);
+      if (caps) {
+        renderWalletCaps(caps);
+      } else {
+        renderMissingWalletCaps(walletId);
+      }
     } catch (err) {
       const msg = err instanceof ApiClientError ? `${err.code}: ${err.detail}` : String(err);
       showAlert("Unable to load wallet caps", msg);

@@ -218,4 +218,32 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
     await expect(page.locator("#error-banner")).toBeHidden();
     expect(driverErrors).toEqual([]);
   });
+
+  test("fresh tenant with no saved wallet caps (404) still connects cleanly without error banner", async ({
+    page,
+  }) => {
+    const freshErrors: string[] = [];
+    page.on("pageerror", (err) => freshErrors.push(`pageerror: ${err.message}`));
+
+    await page.route("**/api/v1/driver/wallet-caps/*", async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          type: "https://errors.evpnc.example/wallet-caps-not-found",
+          title: "Not Found",
+          status: 404,
+          code: "WALLET_CAPS_NOT_FOUND",
+          detail: "No PnC contract wallet cap profile found",
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto("/");
+    await connectSession(page);
+    await expect(page.locator("#wallet-caps-status")).toContainText("No spend-cap profile saved yet");
+    await expect(page.locator("#error-banner")).toBeHidden();
+    expect(freshErrors).toEqual([]);
+  });
 });
