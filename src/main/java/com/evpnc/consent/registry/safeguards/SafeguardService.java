@@ -2,16 +2,24 @@ package com.evpnc.consent.registry.safeguards;
 
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Manages tenant-scoped KVKK cross-border safeguard registrations and status transitions
@@ -20,14 +28,34 @@ import org.springframework.stereotype.Service;
 @Service
 public class SafeguardService {
 
+    private static final String DEFAULT_SAFEGUARD_CHANGED_TOPIC = "ev.consent.safeguard-changed.v1";
+
     private final SafeguardRepository safeguardRepository;
     private final CatalogueService catalogueService;
     private final Clock clock;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String safeguardChangedTopic;
+    private final int outboxMaxAttempts;
 
     public SafeguardService(
             SafeguardRepository safeguardRepository,
             CatalogueService catalogueService,
             Clock clock) {
+        this(safeguardRepository, catalogueService, clock, Optional.empty(), Optional.empty(),
+                DEFAULT_SAFEGUARD_CHANGED_TOPIC, 0);
+    }
+
+    @Autowired
+    public SafeguardService(
+            SafeguardRepository safeguardRepository,
+            CatalogueService catalogueService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.safeguard-changed:ev.consent.safeguard-changed.v1}")
+            String safeguardChangedTopic,
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
         this.safeguardRepository = Objects.requireNonNull(
                 safeguardRepository,
                 "safeguardRepository must not be null");
@@ -35,6 +63,11 @@ public class SafeguardService {
                 catalogueService,
                 "catalogueService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.safeguardChangedTopic = (safeguardChangedTopic == null || safeguardChangedTopic.isBlank())
+                ? DEFAULT_SAFEGUARD_CHANGED_TOPIC : safeguardChangedTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public SafeguardRecord registerSafeguard(RegisterSafeguardCommand command) {
@@ -65,7 +98,9 @@ public class SafeguardService {
                 effectiveFrom,
                 command.expiresAt(),
                 now);
-        return safeguardRepository.save(record);
+        SafeguardRecord saved = safeguardRepository.save(record);
+        enqueueSafeguardChanged(saved, "SafeguardRegistered");
+        return saved;
     }
 
     public SafeguardRecord revokeSafeguard(TenantId tenantId, String hubId) {
@@ -73,7 +108,33 @@ public class SafeguardService {
         if (existing.status() == SafeguardStatus.REVOKED) {
             return existing;
         }
-        return safeguardRepository.save(existing.revoke(clock.instant()));
+        SafeguardRecord saved = safeguardRepository.save(existing.revoke(clock.instant()));
+        enqueueSafeguardChanged(saved, "SafeguardRevoked");
+        return saved;
+    }
+
+    private void enqueueSafeguardChanged(SafeguardRecord saved, String eventType) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = saved.tenantId().value();
+        long version = Math.max(1L, saved.updatedAt().toEpochMilli());
+        UUID eventId = DeterministicEventId.forSafeguardChanged(
+                tenantValue, saved.safeguardId(), saved.status().name(), saved.updatedAt());
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1,
+                "occurredAt", saved.updatedAt(), "tenantId", tenantValue,
+                "safeguardId", saved.safeguardId(), "version", version,
+                "hubId", saved.hubId(), "destinationCountry", saved.jurisdictionCountry(),
+                "mechanism", saved.mechanism().name(), "status", saved.status().name(),
+                "boardNotificationRef", saved.contractReference(),
+                "effectiveFrom", saved.effectiveFrom(), "expiresAt", saved.expiresAt(),
+                "updatedAt", saved.updatedAt());
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + saved.hubId();
+        String corr = OutboxSupport.currentRequestCorrelationId(saved.safeguardId().toString());
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_SAFEGUARD,
+                saved.safeguardId(), version, null, eventId, eventType,
+                safeguardChangedTopic, key, payload, corr, null, outboxMaxAttempts, saved.updatedAt());
     }
 
     public Optional<SafeguardRecord> findForHub(TenantId tenantId, String hubId) {

@@ -22,6 +22,9 @@ public final class OutboxSupport {
     public static final String PRODUCER_CONSENT_REGISTRY = "consent-registry";
     public static final String AGGREGATE_CONSENT_GRANT = "CONSENT_GRANT";
     public static final String AGGREGATE_PROPAGATION_TASK = "PROPAGATION_TASK";
+    public static final String AGGREGATE_SAFEGUARD = "SAFEGUARD";
+    public static final String AGGREGATE_CONSENT_NOTICE = "CONSENT_NOTICE";
+    public static final String AGGREGATE_RIGHTS_REQUEST = "RIGHTS_REQUEST";
 
     private static final Pattern QUERY_PATTERN = Pattern.compile("\\?[^\\s]*");
     private static final Pattern USERINFO_PATTERN = Pattern.compile("(https?://)[^\\s/@]+@");
@@ -75,10 +78,16 @@ public final class OutboxSupport {
             Instant occurredAt, UUID aggregateId, String traceparent, String correlationId, UUID mandateGrantId,
             String tenantId, boolean overwrite) {
         String corr = (correlationId != null && !correlationId.isBlank()) ? correlationId : eventId.toString();
-        Map<String, String> base = Map.of("ce_specversion", "1.0", "ce_type", topic,
-                "ce_source", "urn:evpnc:service:consent-registry", "ce_time", occurredAt.toString(),
-                "ce_subject", aggregateId.toString(), "correlationid", corr,
-                "mandateid", "mnd-" + mandateGrantId.toString().substring(0, 8));
+        Map<String, String> base = new LinkedHashMap<>();
+        base.put("ce_specversion", "1.0");
+        base.put("ce_type", topic);
+        base.put("ce_source", "urn:evpnc:service:consent-registry");
+        base.put("ce_time", occurredAt.toString());
+        base.put("ce_subject", aggregateId.toString());
+        base.put("correlationid", corr);
+        if (mandateGrantId != null) {
+            base.put("mandateid", "mnd-" + mandateGrantId.toString().substring(0, 8));
+        }
         if (overwrite) { target.putAll(base); } else { base.forEach(target::putIfAbsent); }
         target.put("ce_id", eventId.toString());
         target.put("traceparent", traceparent);

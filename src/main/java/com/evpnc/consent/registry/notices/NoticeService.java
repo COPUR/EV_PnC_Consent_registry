@@ -2,6 +2,9 @@ package com.evpnc.consent.registry.notices;
 
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.ConsentPurpose;
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.CanonicalNoticeHasher;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
@@ -13,12 +16,16 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Manages versioned privacy consent notices, canonical SHA-256 digest calculation and verification,
@@ -28,11 +35,16 @@ import org.springframework.stereotype.Service;
 public class NoticeService {
 
     private static final String DEFAULT_LANGUAGE = "tr";
+    private static final String DEFAULT_NOTICE_PUBLISHED_TOPIC = "ev.consent.notice-published.v1";
 
     private final NoticeRepository noticeRepository;
     private final CatalogueService catalogueService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String noticePublishedTopic;
+    private final int outboxMaxAttempts;
     private final ConcurrentMap<String, Object> tenantLocks = new ConcurrentHashMap<>();
 
     public NoticeService(
@@ -40,12 +52,32 @@ public class NoticeService {
             CatalogueService catalogueService,
             TenantScopeService tenantScopeService,
             Clock clock) {
+        this(noticeRepository, catalogueService, tenantScopeService, clock, Optional.empty(), Optional.empty(),
+                DEFAULT_NOTICE_PUBLISHED_TOPIC, 0);
+    }
+
+    @Autowired
+    public NoticeService(
+            NoticeRepository noticeRepository,
+            CatalogueService catalogueService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.notice-published:ev.consent.notice-published.v1}")
+            String noticePublishedTopic,
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
         this.noticeRepository = Objects.requireNonNull(noticeRepository, "noticeRepository must not be null");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
         this.tenantScopeService = Objects.requireNonNull(
                 tenantScopeService,
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.noticePublishedTopic = (noticePublishedTopic == null || noticePublishedTopic.isBlank())
+                ? DEFAULT_NOTICE_PUBLISHED_TOPIC : noticePublishedTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public String calculateCanonicalHash(
@@ -211,6 +243,7 @@ public class NoticeService {
                         "PUBLISH:" + normalizedKey,
                         new NoticeRepository.IdempotencyEntry(fingerprint, notice.noticeId()));
             }
+            enqueueNoticePublished(notice, "NoticePublished", 1L);
             return new PublishNoticeResult(notice, true);
         }
     }
@@ -222,7 +255,31 @@ public class NoticeService {
         if (existing.status() == NoticeStatus.WITHDRAWN) {
             return existing;
         }
-        return noticeRepository.save(existing.withStatus(NoticeStatus.WITHDRAWN, clock.instant()));
+        ConsentNotice saved = noticeRepository.save(existing.withStatus(NoticeStatus.WITHDRAWN, clock.instant()));
+        enqueueNoticePublished(saved, "NoticeWithdrawn", 2L);
+        return saved;
+    }
+
+    private void enqueueNoticePublished(ConsentNotice notice, String eventType, long aggregateVersion) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = notice.tenantId().value();
+        UUID eventId = DeterministicEventId.forNoticePublished(
+                tenantValue, notice.noticeId(), notice.noticeVersion(), notice.status().name());
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1,
+                "occurredAt", notice.updatedAt(), "tenantId", tenantValue,
+                "noticeId", notice.noticeId(), "purposeCode", notice.purposeCode(),
+                "noticeVersion", notice.noticeVersion(), "language", notice.language(),
+                "title", notice.title(), "contentHash", notice.contentHash(),
+                "status", notice.status().name(), "publishedBy", notice.publishedBy(),
+                "publishedAt", notice.publishedAt(), "updatedAt", notice.updatedAt());
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + notice.purposeCode() + ":" + notice.language();
+        String corr = OutboxSupport.currentRequestCorrelationId(notice.noticeId().toString());
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_NOTICE,
+                notice.noticeId(), aggregateVersion, null, eventId, eventType,
+                noticePublishedTopic, key, payload, corr, null, outboxMaxAttempts, notice.updatedAt());
     }
 
     public List<ConsentNotice> listNotices(

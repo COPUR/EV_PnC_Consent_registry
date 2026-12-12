@@ -51,7 +51,7 @@ public class OutboxConfiguration {
             }
             return new InMemoryOutboxRepository(clock);
         }
-        OutboxSchemaMigrationRunner.migrate(dataSource);
+        OutboxSchemaMigrationRunner.migrateAll(dataSource);
         return new PostgresOutboxRepository(dataSource, clock);
     }
 
