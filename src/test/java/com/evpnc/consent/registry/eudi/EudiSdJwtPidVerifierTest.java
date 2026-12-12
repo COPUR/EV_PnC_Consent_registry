@@ -1,0 +1,147 @@
+package com.evpnc.consent.registry.eudi;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.evpnc.consent.registry.shared.DomainException;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.ECDSASigner;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.jwk.Curve;
+import com.nimbusds.jose.jwk.ECKey;
+import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Base64;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+class EudiSdJwtPidVerifierTest {
+
+    private static final String AUDIENCE = "https://api.consent.evpnc.example/eudi/pid";
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final Instant now = Instant.parse("2026-12-12T13:00:00Z");
+    private final Clock fixedClock = Clock.fixed(now, ZoneOffset.UTC);
+    private final NimbusSdJwtPidVerifier verifier = new NimbusSdJwtPidVerifier(objectMapper, fixedClock, AUDIENCE);
+
+    @Test
+    void verifiesValidEs256SdJwtAndHolderKbJwtAndRejectsForgedOrMismatchedPresentations() throws Exception {
+        ECKey issuerKey = new ECKeyGenerator(Curve.P_256).keyID("pid-issuer-1").generate();
+        ECKey holderKey = new ECKeyGenerator(Curve.P_256).keyID("wallet-holder-1").generate();
+        String trustedJwkJson = issuerKey.toPublicJWK().toJSONString();
+        String issuerThumbprint = issuerKey.toPublicJWK().computeThumbprint().toString();
+        String nonce = "nonce-eudi-001";
+        String presentation = buildSdJwtPresentation(
+                issuerKey, holderKey, "tr-nvi-eudi-pid", AUDIENCE, nonce, now.plusSeconds(600));
+
+        VerifiedPidPresentation verified = verifier.verify(
+                presentation, nonce,
+                iss -> iss.equals("tr-nvi-eudi-pid")
+                        ? java.util.Optional.of(new TrustedPidIssuer(
+                                com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
+                                iss, "NVI PID Authority", trustedJwkJson, issuerThumbprint, "HIGH", true, now))
+                        : java.util.Optional.empty());
+
+        assertThat(verified.issuerId()).isEqualTo("tr-nvi-eudi-pid");
+        assertThat(verified.assuranceLevel()).isEqualTo("HIGH");
+        assertThat(verified.legalBasis()).isEqualTo(EudiLegalBasis.EIDAS_2_ARF_PID_ONBOARDING);
+        assertThat(verified.credentialHash()).startsWith("sha256:");
+        assertThat(verified.holderJwkThumbprint()).isEqualTo(holderKey.toPublicJWK().computeThumbprint().toString());
+
+        // Reject alg=none bypass (CWE-347)
+        String unsignedHeader = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"none\",\"typ\":\"vc+sd-jwt\"}".getBytes(StandardCharsets.UTF_8));
+        String body = presentation.split("\\.", -1)[1];
+        String suffix = presentation.substring(presentation.indexOf('~'));
+        assertThatThrownBy(() -> verifier.verify(unsignedHeader + "." + body + "." + suffix, nonce, i -> null))
+                .isInstanceOf(DomainException.class);
+
+        // Reject HS256 key confusion attack
+        String hsToken = createHs256Jwt(trustedJwkJson.getBytes(StandardCharsets.UTF_8));
+        assertThatThrownBy(() -> verifier.verify(hsToken + suffix, nonce,
+                i -> java.util.Optional.of(new TrustedPidIssuer(
+                        com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
+                        "tr-nvi-eudi-pid", "NVI", trustedJwkJson, issuerThumbprint, "HIGH", true, now))))
+                .isInstanceOf(DomainException.class);
+
+        // Reject wrong KB-JWT audience (server-enforced audience cannot be spoofed)
+        String wrongAudPres = buildSdJwtPresentation(
+                issuerKey, holderKey, "tr-nvi-eudi-pid", "https://attacker.example", nonce, now.plusSeconds(600));
+        assertThatThrownBy(() -> verifier.verify(wrongAudPres, nonce,
+                i -> java.util.Optional.of(new TrustedPidIssuer(
+                        com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
+                        i, "NVI", trustedJwkJson, issuerThumbprint, "HIGH", true, now))))
+                .isInstanceOf(DomainException.class);
+
+        // Reject tampered selective disclosure digest
+        String tamperedDisclosure = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("[\"salt1\",\"given_name\",\"Tampered\"]".getBytes(StandardCharsets.UTF_8));
+        String[] parts = presentation.split("~", -1);
+        String tamperedPres = parts[0] + "~" + tamperedDisclosure + "~" + parts[2];
+        assertThatThrownBy(() -> verifier.verify(tamperedPres, nonce,
+                i -> java.util.Optional.of(new TrustedPidIssuer(
+                        com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
+                        i, "NVI", trustedJwkJson, issuerThumbprint, "HIGH", true, now))))
+                .isInstanceOf(DomainException.class);
+    }
+
+    private String buildSdJwtPresentation(ECKey issuerKey, ECKey holderKey, String issuerId,
+            String aud, String nonce, Instant exp) throws Exception {
+        String disclosureJson = objectMapper.writeValueAsString(List.of("salt1", "given_name", "Ada"));
+        String disclosureB64 = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(disclosureJson.getBytes(StandardCharsets.UTF_8));
+        String digestB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(disclosureB64.getBytes(StandardCharsets.UTF_8)));
+
+        JWTClaimsSet issuerClaims = new JWTClaimsSet.Builder()
+                .issuer(issuerId)
+                .issueTime(Date.from(now.minusSeconds(30)))
+                .expirationTime(Date.from(exp))
+                .claim("vct", "urn:eu:europa:ec:eudi:pid:1")
+                .claim("_sd_alg", "sha-256")
+                .claim("_sd", List.of(digestB64))
+                .claim("cnf", Map.of("jwk", holderKey.toPublicJWK().toJSONObject()))
+                .build();
+        SignedJWT issuerJwt = new SignedJWT(
+                new JWSHeader.Builder(JWSAlgorithm.ES256).type(new JOSEObjectType("vc+sd-jwt")).build(),
+                issuerClaims);
+        issuerJwt.sign(new ECDSASigner(issuerKey));
+
+        String sdJwtWithoutKb = issuerJwt.serialize() + "~" + disclosureB64 + "~";
+        String sdHash = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                MessageDigest.getInstance("SHA-256").digest(sdJwtWithoutKb.getBytes(StandardCharsets.UTF_8)));
+
+        JWTClaimsSet kbClaims = new JWTClaimsSet.Builder()
+                .audience(aud)
+                .issueTime(Date.from(now))
+                .claim("nonce", nonce)
+                .claim("sd_hash", sdHash)
+                .build();
+        SignedJWT kbJwt = new SignedJWT(
+                new JWSHeader.Builder(JWSAlgorithm.ES256).type(new JOSEObjectType("kb+jwt")).build(),
+                kbClaims);
+        kbJwt.sign(new ECDSASigner(holderKey));
+        return sdJwtWithoutKb + kbJwt.serialize();
+    }
+
+    private String createHs256Jwt(byte[] secret) throws Exception {
+        JWTClaimsSet claims = new JWTClaimsSet.Builder()
+                .issuer("tr-nvi-eudi-pid")
+                .issueTime(Date.from(now))
+                .expirationTime(Date.from(now.plusSeconds(600)))
+                .build();
+        SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
+        jwt.sign(new MACSigner(secret));
+        return jwt.serialize();
+    }
+}

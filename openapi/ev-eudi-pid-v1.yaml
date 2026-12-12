@@ -1,0 +1,341 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: EV PnC EUDI Wallet PID Identity Binding API (EV-14)
+  version: 1.0.0
+  description: |
+    Contract-first OpenAPI 3.1.0 specification for CON-38 / EV-14 (paths served at
+    `/v1/identity/eudi/**` and `/api/v1/identity/eudi/**`):
+    eIDAS 2.0 / EUDI Wallet PID verification and pseudonymous contract onboarding binding
+    (legalBasis = EIDAS_2_ARF_PID_ONBOARDING, strictly NOT GDPR consent per EV-14 & ADR-0013).
+    Selective-disclosure PII claims are verified strictly in memory and never stored or logged.
+servers:
+  - url: https://api.consent.evpnc.example
+    description: Production Consent Registry gateway (RS256 Bearer JWT)
+  - url: https://sandbox.consent.evpnc.example
+    description: Non-production contract sandbox
+security:
+  - bearerJwt: []
+paths:
+  /v1/identity/eudi/issuers:
+    get:
+      summary: List trusted EUDI PID issuers registered for tenant
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '200':
+          description: Trusted PID issuers list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TrustedPidIssuerResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
+    post:
+      summary: Register or update a trusted EUDI PID issuer public JWK (DPO or ADMIN only)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterPidIssuerRequest'
+      responses:
+        '201':
+          description: Trusted PID issuer registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrustedPidIssuerResponse'
+        '400':
+          description: Invalid issuer JWK or unsupported algorithm
+        '401':
+          description: Missing or invalid Bearer JWT
+        '403':
+          description: Non-DPO/ADMIN principal forbidden
+  /v1/identity/eudi/bindings:
+    get:
+      summary: List pseudonymous EUDI PID identity bindings for tenant or driver
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - name: driverRef
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of pseudonymous PID bindings (no raw PII)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EudiPidBindingResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
+        '403':
+          description: Cross-driver IDOR denied
+    post:
+      summary: Verify EUDI SD-JWT PID presentation + kb+jwt proof and bind pseudonymous contract identity
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BindEudiIdentityRequest'
+      responses:
+        '201':
+          description: EUDI PID verified and bound (BOUND, legalBasis=EIDAS_2_ARF_PID_ONBOARDING)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EudiPidBindingResponse'
+        '200':
+          description: Idempotent replay of prior binding outcome
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EudiPidBindingResponse'
+        '400':
+          description: Malformed SD-JWT, unsupported algorithm (alg=none/HS256), or raw PII forbidden
+        '401':
+          description: Missing or invalid Bearer JWT
+        '403':
+          description: Untrusted issuer, invalid kb+jwt audience/binding, rejected PID, or IDOR mismatch
+        '409':
+          description: Idempotency-Key conflict on mismatched payload
+  /v1/identity/eudi/bindings/{bindingId}:
+    get:
+      summary: Fetch a pseudonymous EUDI PID binding by ID
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/BindingIdPath'
+      responses:
+        '200':
+          description: Pseudonymous EUDI PID binding
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EudiPidBindingResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
+        '403':
+          description: Cross-driver IDOR denied
+        '404':
+          description: Binding not found
+  /v1/identity/eudi/bindings/{bindingId}/revoke:
+    post:
+      summary: Immediately revoke an EUDI PID contract binding (< 5 s enforcement)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/BindingIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Binding revoked (idempotent)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EudiPidBindingResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
+        '403':
+          description: Cross-driver IDOR denied
+        '404':
+          description: Binding not found
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TenantHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        maxLength: 200
+    PrincipalRoleHeader:
+      name: X-Principal-Role
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [DRIVER, EMSP_SERVICE, DPO, ADMIN]
+    PrincipalIdHeader:
+      name: X-Principal-Id
+      in: header
+      required: false
+      schema:
+        type: string
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+    BindingIdPath:
+      name: bindingId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    RegisterPidIssuerRequest:
+      type: object
+      required:
+        - issuerId
+        - displayName
+        - publicJwkJson
+        - assuranceLevel
+      properties:
+        issuerId:
+          type: string
+          maxLength: 128
+        displayName:
+          type: string
+          maxLength: 255
+        publicJwkJson:
+          type: string
+        assuranceLevel:
+          type: string
+          enum: [HIGH, SUBSTANTIAL]
+        active:
+          type: boolean
+    TrustedPidIssuerResponse:
+      type: object
+      required:
+        - issuerId
+        - displayName
+        - jwkThumbprint
+        - assuranceLevel
+        - active
+        - updatedAt
+      properties:
+        issuerId:
+          type: string
+        displayName:
+          type: string
+        jwkThumbprint:
+          type: string
+        assuranceLevel:
+          type: string
+        active:
+          type: boolean
+        updatedAt:
+          type: string
+          format: date-time
+    BindEudiIdentityRequest:
+      type: object
+      required:
+        - driverRef
+        - emaid
+        - sdJwtPresentation
+        - nonce
+      properties:
+        driverRef:
+          type: string
+          maxLength: 128
+        emaid:
+          type: string
+          maxLength: 64
+        sdJwtPresentation:
+          type: string
+        nonce:
+          type: string
+          maxLength: 128
+        mandateId:
+          type: string
+          format: uuid
+    EudiPidBindingResponse:
+      type: object
+      required:
+        - bindingId
+        - tenantId
+        - driverRef
+        - emaid
+        - pidIssuerId
+        - pidCredentialHash
+        - holderJwkThumbprint
+        - assuranceLevel
+        - legalBasis
+        - status
+        - createdAt
+        - updatedAt
+      properties:
+        bindingId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        driverRef:
+          type: string
+        emaid:
+          type: string
+        pidIssuerId:
+          type: string
+        pidCredentialHash:
+          type: string
+        holderJwkThumbprint:
+          type: string
+        assuranceLevel:
+          type: string
+        legalBasis:
+          type: string
+          const: EIDAS_2_ARF_PID_ONBOARDING
+        status:
+          type: string
+          enum: [BOUND, REJECTED, REVOKED]
+        rejectionReasonCode:
+          type: ["string", "null"]
+        mandateId:
+          type: ["string", "null"]
+          format: uuid
+        revokedAt:
+          type: ["string", "null"]
+          format: date-time
+        revocationReason:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        traceparent:
+          type: ["string", "null"]
