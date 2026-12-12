@@ -180,6 +180,12 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
     await themeToggle.click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     await page.locator('.bottom-nav button[data-nav="consents"]').click();
+    const consentOverlap = await page.evaluate(() => {
+      const topbarRect = document.querySelector(".topbar")?.getBoundingClientRect();
+      const headingRect = document.getElementById("consents-heading")?.getBoundingClientRect();
+      return Boolean(topbarRect && headingRect && topbarRect.bottom > headingRect.top && topbarRect.top <= headingRect.top);
+    });
+    expect(consentOverlap, "Mobile topbar must never obscure #consents-heading").toBe(false);
     await assertNoHorizontalOverflow(page, 360);
     await assertAxeWcag22AA(page, "mobile-360-dark");
     await page.screenshot({ path: path.join(EVIDENCE_DIR, "mobile-360-dark.png"), fullPage: true });
@@ -194,7 +200,8 @@ test.describe("CON-41 EV PnC Dashboard Responsive & WCAG 2.2 AA Verification", (
     await page.locator("#revoke-confirm-input").fill("REVOKE");
     await page.locator("#revoke-confirm-btn").click();
     await expect(page.locator("#revoke-drawer")).toBeHidden();
-    await expect(page.locator("#kpi-grid .kpi-card").first()).toContainText("8 active grants");
+    await expect(page.locator("#kpi-grid .kpi-card").first()).toContainText("8 grants");
+    await expect(page.locator("#kpi-grid .kpi-card").first()).toContainText("DataAct");
     expect(mobileErrors, "Zero mobile browser console/page/CSP errors permitted").toEqual([]);
   });
 

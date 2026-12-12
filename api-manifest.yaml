@@ -26,18 +26,28 @@ spec:
   kpis:
     - id: EV-KPI-01
       owner: business-architect
+      definition: ACTIVE contract wallets, consent grants, EU Data Act grants, and EUDI PID bindings + revocation %
+      dataSource: GET /api/v1/grants & GET /api/v1/dashboard/summary
       source: /api/v1/dashboard/summary
     - id: EV-KPI-02
       owner: business-architect
+      definition: (authorisedSessions / totalAuthAttempts) * 100 across consent PDP evaluations
+      dataSource: POST /api/v1/decisions/evaluate & GET /api/v1/dashboard/summary
       source: /api/v1/dashboard/summary
     - id: EV-KPI-03
       owner: business-architect
+      definition: Active/completed PnC charging sessions, validated CDRs, and captured vs pre-authed reconciliation
+      dataSource: GET /api/v1/dashboard/summary
       source: /api/v1/dashboard/summary
     - id: EV-KPI-04
       owner: business-architect
+      definition: Percentage of registered EVSE chargers whose heartbeat age <= 300s
+      dataSource: GET /api/v1/telemetry/chargers/freshness & GET /api/v1/dashboard/summary
       source: /api/v1/telemetry/chargers/freshness
     - id: EV-KPI-05
       owner: business-architect
+      definition: Issued CDR invoices, accuracy %, loyalty opt-in drivers, and blocked unconsented redemptions
+      dataSource: GET /api/v1/dashboard/summary
       source: /api/v1/dashboard/summary
   telemetry:
     healthEndpoint: /actuator/health

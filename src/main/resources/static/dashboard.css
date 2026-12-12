@@ -9,8 +9,7 @@
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
+  position: static;
   z-index: var(--z-sticky);
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
@@ -579,6 +578,11 @@
 }
 
 @media (min-width: 768px) {
+  .topbar {
+    position: sticky;
+    top: 0;
+  }
+
   .shell-body {
     grid-template-columns: 200px minmax(0, 1fr);
   }

@@ -446,8 +446,9 @@ public class DashboardReadModelService {
         boolean dryRun = properties.isDryRunMode();
         List<KpiMetric> list = new ArrayList<>(5);
         list.add(new KpiMetric("EV-KPI-01", "Active Contracts, Consents & EUDI Bindings",
-                contracts.activeGrantsCount() + " active grants · " + contracts.activeContractsCount()
-                        + " wallets · " + contracts.eudiPidBindingsCount() + " EUDI",
+                contracts.activeGrantsCount() + " grants · " + contracts.activeContractsCount() + " wallets · "
+                        + contracts.dataActConsentsCount() + " DataAct · "
+                        + contracts.eudiPidBindingsCount() + " EUDI (" + contracts.revocationRatePct() + "% rev)",
                 contracts.activeGrantsCount(), "grants", 0.0d,
                 "Revocation propagation <= 5s (100% fail-closed)",
                 contracts.activeGrantsCount() > 0 ? "OK" : "WARN",
