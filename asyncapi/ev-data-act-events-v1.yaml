@@ -1,0 +1,81 @@
+asyncapi: 3.0.0
+id: urn:com:evpnc:consent:data-act-events:v1
+info:
+  title: EV PnC EU Data Act Sharing Events
+  version: 1.0.0
+  description: |
+    AsyncAPI 3.0.0 contract for CloudEvents outbox facts emitted by EV_PnC_Consent_registry
+    for CON-37 / EV-13 EU Data Act third-party vehicle & charging data sharing.
+defaultContentType: application/json
+channels:
+  dataActShareChanged:
+    address: ev.consent.data-act-share-changed.v1
+    title: EU Data Act Share Lifecycle & Access Facts
+    messages:
+      DataActShareRequested:
+        $ref: '#/components/messages/DataActShareEvent'
+      DataActShareActivated:
+        $ref: '#/components/messages/DataActShareEvent'
+      DataActShareAccessed:
+        $ref: '#/components/messages/DataActShareEvent'
+      DataActShareRevoked:
+        $ref: '#/components/messages/DataActShareEvent'
+operations:
+  publishDataActShareEvent:
+    action: send
+    channel:
+      $ref: '#/channels/dataActShareChanged'
+components:
+  messages:
+    DataActShareEvent:
+      name: DataActShareEvent
+      headers:
+        type: object
+        required: [ce_id, ce_specversion, ce_type, ce_source, ce_time, ce_subject, traceparent, tenant_id]
+        properties:
+          ce_id:
+            type: string
+          ce_specversion:
+            type: string
+            const: "1.0"
+          ce_type:
+            type: string
+          ce_source:
+            type: string
+          ce_time:
+            type: string
+            format: date-time
+          ce_subject:
+            type: string
+          traceparent:
+            type: string
+          correlationid:
+            type: string
+          mandateid:
+            type: string
+          tenant_id:
+            type: string
+      payload:
+        type: object
+        required: [shareId, driverRef, vehicleRef, recipientId, grantId, status, eventType]
+        properties:
+          shareId:
+            type: string
+            format: uuid
+          driverRef:
+            type: string
+          vehicleRef:
+            type: string
+          recipientId:
+            type: string
+          grantId:
+            type: string
+            format: uuid
+          status:
+            type: string
+          eventType:
+            type: string
+          dataCategories:
+            type: array
+            items:
+              type: string

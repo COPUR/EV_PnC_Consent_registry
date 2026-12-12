@@ -170,6 +170,12 @@ public class InMemoryCatalogueRepository implements CatalogueRepository {
                 "Roaming CDR Settlement",
                 "Process pseudonymous charge detail records for roaming settlement",
                 Set.of("CDR_REF", "SESSION_REF", "PAYMENT_REF")));
+        purposes.put("DATA_ACT_VEHICLE_CHARGING_SHARE", canonicalPurpose(
+                "DATA_ACT_VEHICLE_CHARGING_SHARE",
+                "EU Data Act Vehicle and Charging Data Sharing",
+                "Share pseudonymous connected-vehicle and EV charging data with third parties under consent",
+                Set.of("VEHICLE_TELEMETRY_SUMMARY", "CHARGING_SESSION_DATA",
+                        "BATTERY_STATE_OF_CHARGE", "CDR_SUMMARY")));
         return Map.copyOf(purposes);
     }
 
