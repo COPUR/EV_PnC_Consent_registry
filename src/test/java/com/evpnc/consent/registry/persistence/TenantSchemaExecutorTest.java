@@ -35,16 +35,16 @@ class TenantSchemaExecutorTest {
                 fakeDataSource("PostgreSQL", null));
 
         assertThat(executor.isPostgresDatabase()).isTrue();
-        assertThat(executor.schemaSwitchSql(schemaA)).isEqualTo("SET LOCAL search_path TO " + schemaA);
+        assertThat(executor.schemaSwitchSql(schemaA)).isEqualTo("SET LOCAL search_path TO " + schemaA + ", public");
 
         String result = executor.executeInTenantSchema(tenantA, () ->
                 executor.executeInTenantSchema(tenantB, () -> "nested-ok"));
 
         assertThat(result).isEqualTo("nested-ok");
         assertThat(executedSql).containsExactly(
-                "SET LOCAL search_path TO " + schemaA,
-                "SET LOCAL search_path TO " + schemaB,
-                "SET LOCAL search_path TO " + schemaA);
+                "SET LOCAL search_path TO " + schemaA + ", public",
+                "SET LOCAL search_path TO " + schemaB + ", public",
+                "SET LOCAL search_path TO " + schemaA + ", public");
     }
 
     @Test
@@ -69,8 +69,8 @@ class TenantSchemaExecutorTest {
                 .hasMessage("boom");
 
         assertThat(executedSql).containsExactly(
-                "SET LOCAL search_path TO " + schemaA,
-                "SET LOCAL search_path TO " + schemaB);
+                "SET LOCAL search_path TO " + schemaA + ", public",
+                "SET LOCAL search_path TO " + schemaB + ", public");
     }
 
     @Test

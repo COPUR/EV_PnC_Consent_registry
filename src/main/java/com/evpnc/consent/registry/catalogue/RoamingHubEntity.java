@@ -10,9 +10,7 @@ import org.springframework.data.relational.core.mapping.Table;
  */
 @Table("roaming_hubs")
 public record RoamingHubEntity(
-        @Id @Column("hub_id") String hubId,
-        @Column("display_name") String displayName,
-        @Column("jurisdiction_country") String jurisdictionCountry,
-        @Column("active") boolean active,
+        @Id @Column("hub_id") String hubId, @Column("display_name") String displayName,
+        @Column("jurisdiction_country") String jurisdictionCountry, @Column("active") boolean active,
         @Column("updated_at") OffsetDateTime updatedAt) {
 }

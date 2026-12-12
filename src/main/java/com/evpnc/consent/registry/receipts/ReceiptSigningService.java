@@ -3,24 +3,24 @@ package com.evpnc.consent.registry.receipts;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.security.Signature;
-import java.security.spec.ECGenParameterSpec;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Signs and verifies consent receipts with ECDSA P-256 (ES256) over canonical JSON (RC-REC-001).
+ * Signs and verifies consent receipts with ECDSA P-256 (ES256) over canonical JSON via {@link ReceiptSignerPort}.
  */
 @Component
 public class ReceiptSigningService {
@@ -28,21 +28,29 @@ public class ReceiptSigningService {
     private static final String ALG = "ES256";
     private static final String TYP = "consent-receipt+jws";
     private static final String CANONICALIZATION = "RFC8785_JCS";
-    private static final String DEFAULT_KEY_ID = "registry-es256-v1";
-    private static final String JWKS_URI = "https://keys.evpnc.example/.well-known/jwks.json";
 
-    private final KeyPair keyPair;
-    private final String keyId;
+    private final ReceiptSignerPort signer;
+    private final String jwksUri;
     private final JsonMapper canonicalMapper;
 
-    @Autowired
     public ReceiptSigningService() {
-        this(generateEcKeyPair(), DEFAULT_KEY_ID);
+        this(new LocalEphemeralReceiptSigner(), "");
     }
 
     public ReceiptSigningService(KeyPair keyPair, String keyId) {
-        this.keyPair = Objects.requireNonNull(keyPair, "keyPair must not be null");
-        this.keyId = Objects.requireNonNull(keyId, "keyId must not be null");
+        this(keyPair, keyId, "");
+    }
+
+    public ReceiptSigningService(KeyPair keyPair, String keyId, String jwksUri) {
+        this(new LocalEphemeralReceiptSigner(keyPair, keyId), jwksUri);
+    }
+
+    @Autowired
+    public ReceiptSigningService(
+            ReceiptSignerPort signer,
+            @Value("${registry.receipt.signer.jwks-uri:}") String jwksUri) {
+        this.signer = Objects.requireNonNull(signer, "signer must not be null");
+        this.jwksUri = jwksUri == null ? "" : jwksUri.trim();
         this.canonicalMapper = JsonMapper.builder()
                 .enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY)
                 .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
@@ -55,22 +63,33 @@ public class ReceiptSigningService {
 
         byte[] canonicalPayload = canonicalize(unsigned);
         String payloadDigest = sha256Hex(canonicalPayload);
+        String activeKeyId = signer.activeKeyId();
         String protectedHeader = base64Url(canonicalize(Map.of(
                 "alg", ALG,
-                "kid", keyId,
+                "kid", activeKeyId,
                 "typ", TYP)));
         String signingInput = protectedHeader + "." + base64Url(canonicalPayload);
-        String signature = signBytes(signingInput.getBytes(StandardCharsets.UTF_8));
+        ReceiptSignerPort.SignedPayload signed = signer.sign(signingInput.getBytes(StandardCharsets.UTF_8));
+        String usedKid = (signed.keyId() != null && !signed.keyId().isBlank()) ? signed.keyId() : activeKeyId;
+        if (!usedKid.equals(activeKeyId)) {
+            protectedHeader = base64Url(canonicalize(Map.of(
+                    "alg", ALG,
+                    "kid", usedKid,
+                    "typ", TYP)));
+            signingInput = protectedHeader + "." + base64Url(canonicalPayload);
+            signed = signer.sign(signingInput.getBytes(StandardCharsets.UTF_8));
+            usedKid = (signed.keyId() != null && !signed.keyId().isBlank()) ? signed.keyId() : usedKid;
+        }
 
         ConsentReceipt.JwsMetadata jws = new ConsentReceipt.JwsMetadata(
                 ALG,
-                keyId,
+                usedKid,
                 TYP,
                 CANONICALIZATION,
                 payloadDigest,
                 protectedHeader,
-                signature,
-                JWKS_URI,
+                signed.signatureBase64Url(),
+                jwksUri,
                 signedAt);
 
         return new ConsentReceipt(
@@ -101,44 +120,52 @@ public class ReceiptSigningService {
             return false;
         }
         ConsentReceipt.JwsMetadata jws = receipt.jws();
+        if (!ALG.equals(jws.alg()) || jws.kid() == null || jws.kid().isBlank()
+                || jws.signature() == null || jws.signature().isBlank()
+                || jws.protectedHeader() == null || jws.protectedHeader().isBlank()) {
+            return false;
+        }
+        Optional<PublicKey> publicKey = signer.resolvePublicKey(jws.kid());
+        if (publicKey.isEmpty()) {
+            return false;
+        }
         byte[] canonicalPayload = canonicalize(receipt.unsignedPayload());
         String expectedDigest = sha256Hex(canonicalPayload);
         if (!expectedDigest.equals(jws.payloadDigestSha256())) {
             return false;
         }
-        String signingInput = jws.protectedHeader() + "." + base64Url(canonicalPayload);
         try {
+            byte[] headerBytes = Base64.getUrlDecoder().decode(jws.protectedHeader());
+            Map<?, ?> header = canonicalMapper.readValue(headerBytes, Map.class);
+            if (header == null || !ALG.equals(header.get("alg")) || !TYP.equals(header.get("typ"))
+                    || !jws.kid().equals(header.get("kid"))) {
+                return false;
+            }
+            String signingInput = jws.protectedHeader() + "." + base64Url(canonicalPayload);
             byte[] signatureBytes = Base64.getUrlDecoder().decode(jws.signature());
             Signature verifier = Signature.getInstance("SHA256withECDSAinP1363Format");
-            verifier.initVerify(keyPair.getPublic());
+            verifier.initVerify(publicKey.get());
             verifier.update(signingInput.getBytes(StandardCharsets.UTF_8));
             return verifier.verify(signatureBytes);
-        } catch (GeneralSecurityException | IllegalArgumentException ex) {
+        } catch (GeneralSecurityException | IllegalArgumentException | tools.jackson.core.JacksonException ex) {
             return false;
         }
     }
 
     public PublicKey getPublicKey() {
-        return keyPair.getPublic();
+        return signer.activePublicKey();
     }
 
     public String getKeyId() {
-        return keyId;
+        return signer.activeKeyId();
+    }
+
+    public Map<String, Object> exportJwks() {
+        return signer.exportJwks();
     }
 
     private byte[] canonicalize(Object value) {
         return canonicalMapper.writeValueAsString(value).getBytes(StandardCharsets.UTF_8);
-    }
-
-    private String signBytes(byte[] signingInput) {
-        try {
-            Signature signer = Signature.getInstance("SHA256withECDSAinP1363Format");
-            signer.initSign(keyPair.getPrivate());
-            signer.update(signingInput);
-            return base64Url(signer.sign());
-        } catch (GeneralSecurityException ex) {
-            throw new IllegalStateException("Unable to sign consent receipt", ex);
-        }
     }
 
     private static String sha256Hex(byte[] input) {
@@ -152,15 +179,5 @@ public class ReceiptSigningService {
 
     private static String base64Url(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    }
-
-    private static KeyPair generateEcKeyPair() {
-        try {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
-            generator.initialize(new ECGenParameterSpec("secp256r1"));
-            return generator.generateKeyPair();
-        } catch (GeneralSecurityException ex) {
-            throw new IllegalStateException("Unable to initialize EC P-256 signing keypair", ex);
-        }
     }
 }

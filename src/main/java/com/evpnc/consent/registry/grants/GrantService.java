@@ -5,6 +5,9 @@ import com.evpnc.consent.registry.catalogue.ConsentPurpose;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
 import com.evpnc.consent.registry.notices.ConsentNotice;
 import com.evpnc.consent.registry.notices.NoticeService;
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
@@ -22,14 +25,17 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Manages roaming consent grant lifecycle, safeguard binding, and immediate revocation (RC-REV-001).
@@ -45,29 +51,68 @@ public class GrantService {
     private final PropagationService propagationService;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
-    private final ConcurrentMap<UUID, Object> grantLocks = new ConcurrentHashMap<>();
+    private static final int LOCK_STRIPES = 64;
+    private static final String DEFAULT_GRANT_CHANGED_TOPIC = "ev.consent.grant-changed.v1";
+    private static final String DEFAULT_GRANT_EVENT_LOGGED_TOPIC = "ev.consent.grant-event-logged.v1";
 
-    public GrantService(
-            GrantRepository grantRepository,
-            CatalogueService catalogueService,
-            SafeguardService safeguardService,
-            ReceiptService receiptService,
-            NoticeService noticeService,
-            PropagationService propagationService,
-            TenantScopeService tenantScopeService,
-            Clock clock) {
-        this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository must not be null");
-        this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
-        this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService must not be null");
-        this.receiptService = Objects.requireNonNull(receiptService, "receiptService must not be null");
-        this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null");
-        this.propagationService = Objects.requireNonNull(
-                propagationService,
-                "propagationService must not be null");
-        this.tenantScopeService = Objects.requireNonNull(
-                tenantScopeService,
-                "tenantScopeService must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    private final DecisionProjectionPublisher projectionPublisher;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String grantChangedTopic;
+    private final String grantEventLoggedTopic;
+    private final int outboxMaxAttempts;
+    private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
+    private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
+
+    public GrantService(GrantRepository g, CatalogueService c, SafeguardService s, ReceiptService r,
+            NoticeService n, PropagationService p, TenantScopeService t, Clock clock) {
+        this(g, c, s, r, n, p, t, clock, Optional.empty());
+    }
+
+    public GrantService(GrantRepository g, CatalogueService c, SafeguardService s, ReceiptService r,
+            NoticeService n, PropagationService p, TenantScopeService t, Clock clock,
+            Optional<DecisionProjectionPublisher> proj) {
+        this(g, c, s, r, n, p, t, clock, proj, Optional.empty(), Optional.empty(), DEFAULT_GRANT_CHANGED_TOPIC, 0);
+    }
+
+    public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
+            SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
+            PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            String grantChangedTopic,
+            int outboxMaxAttempts) {
+        this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
+                propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
+                objectMapper, grantChangedTopic, DEFAULT_GRANT_EVENT_LOGGED_TOPIC, outboxMaxAttempts);
+    }
+
+    @Autowired
+    public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
+            SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
+            PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.grant-changed:ev.consent.grant-changed.v1}") String grantChangedTopic,
+            @Value("${registry.kafka.topics.grant-event-logged:ev.consent.grant-event-logged.v1}")
+            String grantEventLoggedTopic,
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+        this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository");
+        this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService");
+        this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService");
+        this.receiptService = Objects.requireNonNull(receiptService, "receiptService");
+        this.noticeService = Objects.requireNonNull(noticeService, "noticeService");
+        this.propagationService = Objects.requireNonNull(propagationService, "propagationService");
+        this.tenantScopeService = Objects.requireNonNull(tenantScopeService, "tenantScopeService");
+        this.clock = Objects.requireNonNull(clock, "clock");
+        this.projectionPublisher = projectionPublisher.orElse(DecisionProjectionPublisher.NO_OP);
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.grantChangedTopic = (grantChangedTopic == null || grantChangedTopic.isBlank())
+                ? DEFAULT_GRANT_CHANGED_TOPIC : grantChangedTopic.trim();
+        this.grantEventLoggedTopic = (grantEventLoggedTopic == null || grantEventLoggedTopic.isBlank())
+                ? DEFAULT_GRANT_EVENT_LOGGED_TOPIC : grantEventLoggedTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public CreateGrantResult createGrant(CreateGrantCommand command) {
@@ -192,6 +237,7 @@ public class GrantService {
                 null,
                 now);
 
+        projectionPublisher.publishGrantActive(grant, safeguard);
         grantRepository.save(grant);
         if (normalizedKey != null) {
             grantRepository.saveIdempotencyEntry(
@@ -199,6 +245,7 @@ public class GrantService {
                     "CREATE:" + normalizedKey,
                     new GrantRepository.IdempotencyEntry(fingerprint, grant.grantId()));
         }
+        enqueueGrantChangedEvent(grant, "ACTIVE", "RoamingGrantActive", null, null, null, null);
         return new CreateGrantResult(grant, true);
     }
 
@@ -231,11 +278,12 @@ public class GrantService {
                 }
                 ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
                 tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
         }
 
-        Object lock = grantLocks.computeIfAbsent(command.grantId(), ignored -> new Object());
+        Object lock = grantLockStripes[Math.floorMod(command.grantId().hashCode(), LOCK_STRIPES)];
         synchronized (lock) {
             ConsentGrant existing = requireByTenantAndId(command.tenantId(), command.grantId());
             tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
@@ -247,6 +295,7 @@ public class GrantService {
                             "REVOKE:" + normalizedKey,
                             new GrantRepository.IdempotencyEntry(fingerprint, existing.grantId()));
                 }
+                flushPendingRevocationProjection(existing);
                 return existing;
             }
 
@@ -330,8 +379,80 @@ public class GrantService {
                         "REVOKE:" + normalizedKey,
                         new GrantRepository.IdempotencyEntry(fingerprint, revoked.grantId()));
             }
+            enqueueGrantChangedEvent(
+                    revoked,
+                    "REVOKED",
+                    "RoamingGrantRevoked",
+                    revokedEvent.eventId(),
+                    revoked.revocationReason().name(),
+                    initiatedBy,
+                    revokedEvent);
+            pendingRevocationProjections.add(revoked.grantId());
+            projectionPublisher.publishGrantRevoked(revoked);
+            pendingRevocationProjections.remove(revoked.grantId());
             return revoked;
         }
+    }
+
+    private void enqueueGrantChangedEvent(ConsentGrant grant, String status, String eventType, UUID eventIdOverride,
+            String reasonCode, String initiatedBy, GrantRevokedEvent revokedEvent) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = grant.tenantId().value();
+        UUID eventId = eventIdOverride != null ? eventIdOverride
+                : DeterministicEventId.forGrantChanged(tenantValue, grant.grantId(), grant.version(), status);
+        Instant occurredAt = "REVOKED".equals(status) && grant.revokedAt() != null
+                ? grant.revokedAt() : grant.updatedAt();
+        String rawCorr = revokedEvent != null ? revokedEvent.correlationId() : null;
+        String corr = (rawCorr != null && !rawCorr.isBlank()) ? rawCorr.trim()
+                : OutboxSupport.currentRequestCorrelationId(grant.grantId().toString());
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1, "occurredAt", occurredAt,
+                "tenantId", tenantValue, "grantId", grant.grantId(),
+                "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
+                "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
+                "purposes", List.of(grant.purposeCode()), "dataCategories", List.copyOf(grant.dataCategories()),
+                "status", status, "safeguardId", grant.safeguardId(), "receiptId", grant.latestReceiptId(),
+                "grantedAt", grant.grantedAt(), "expiresAt", grant.expiresAt(), "revokedAt", grant.revokedAt(),
+                "reasonCode", reasonCode, "initiatedBy", initiatedBy,
+                "propagationDeadlineAt", revokedEvent != null ? revokedEvent.propagationDeadlineAt() : null,
+                "partners", List.of(), "correlationId", corr, "updatedAt", grant.updatedAt());
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + grant.grantId().toString().toLowerCase(Locale.ROOT);
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
+                grant.grantId(), grant.version(), grant.driverRef(), eventId, eventType,
+                grantChangedTopic, key, payload, corr, grant.grantId(), outboxMaxAttempts, occurredAt);
+
+        String logEventType = "REVOKED".equals(status) ? "GrantRevoked" : "GrantCreated";
+        UUID logEventId = DeterministicEventId.forGrantEventLogged(
+                tenantValue, grant.grantId(), grant.version(), logEventType);
+        Map<String, Object> logPayload = OutboxSupport.orderedMap(
+                "eventId", logEventId, "eventType", logEventType, "eventVersion", 1, "occurredAt", occurredAt,
+                "tenantId", tenantValue, "grantId", grant.grantId(),
+                "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
+                "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
+                "dataCategories", List.copyOf(grant.dataCategories()), "status", status,
+                "receiptId", grant.latestReceiptId(), "reasonCode", reasonCode, "initiatedBy", initiatedBy,
+                "correlationId", corr, "updatedAt", grant.updatedAt());
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
+                grant.grantId(), grant.version(), grant.driverRef(), logEventId, logEventType,
+                grantEventLoggedTopic, key, logPayload, corr, grant.grantId(), outboxMaxAttempts, occurredAt);
+    }
+
+    private void flushPendingRevocationProjection(ConsentGrant grant) {
+        if (grant.status() == GrantStatus.REVOKED
+                && pendingRevocationProjections.contains(grant.grantId())) {
+            projectionPublisher.publishGrantRevoked(grant);
+            pendingRevocationProjections.remove(grant.grantId());
+        }
+    }
+
+    private static Object[] createStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
     }
 
     public ConsentGrant getGrant(TenantId tenantId, PrincipalContext principal, UUID grantId) {

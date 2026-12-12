@@ -11,15 +11,10 @@ import org.springframework.data.relational.core.mapping.Table;
  */
 @Table("safeguard_records")
 public record SafeguardEntity(
-        @Id @Column("hub_id") String hubId,
-        @Column("safeguard_id") UUID safeguardId,
-        @Column("jurisdiction_country") String jurisdictionCountry,
-        @Column("mechanism") String mechanism,
-        @Column("contract_reference") String contractReference,
-        @Column("status") String status,
-        @Column("signed_at") OffsetDateTime signedAt,
-        @Column("kvkk_notified_at") OffsetDateTime kvkkNotifiedAt,
-        @Column("effective_from") OffsetDateTime effectiveFrom,
-        @Column("expires_at") OffsetDateTime expiresAt,
-        @Column("updated_at") OffsetDateTime updatedAt) {
+        @Id @Column("hub_id") String hubId, @Column("safeguard_id") UUID safeguardId,
+        @Column("jurisdiction_country") String jurisdictionCountry, @Column("mechanism") String mechanism,
+        @Column("contract_reference") String contractReference, @Column("status") String status,
+        @Column("signed_at") OffsetDateTime signedAt, @Column("kvkk_notified_at") OffsetDateTime kvkkNotifiedAt,
+        @Column("effective_from") OffsetDateTime effectiveFrom, @Column("expires_at") OffsetDateTime expiresAt,
+        @Column("updated_at") OffsetDateTime updatedAt, @Column("version") int version) {
 }

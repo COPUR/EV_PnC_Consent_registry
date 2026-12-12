@@ -23,7 +23,7 @@ import org.springframework.web.bind.annotation.RestController;
  * propagation tasks (RC-REV-002).
  */
 @RestController
-@RequestMapping("/api/v1/propagation")
+@RequestMapping({"/v1/propagation", "/api/v1/propagation"})
 public class PropagationController {
 
     private final PropagationService propagationService;
@@ -83,6 +83,7 @@ public class PropagationController {
                         summary.deliveredCount(),
                         summary.retryableFailureCount(),
                         summary.deadLetterCount(),
+                        summary.escalatedCount(),
                         taskResponses));
     }
 
@@ -115,6 +116,7 @@ public class PropagationController {
             int deliveredCount,
             int retryableFailureCount,
             int deadLetterCount,
+            int escalatedCount,
             List<PropagationTaskResponse> tasks) {
     }
 
@@ -139,7 +141,11 @@ public class PropagationController {
             String lastError,
             String hubAckReference,
             String correlationId,
-            Instant updatedAt) {
+            Instant updatedAt,
+            boolean escalated,
+            Instant escalatedAt,
+            String escalationReason,
+            Instant nextAttemptAt) {
 
         static PropagationTaskResponse from(PropagationTask task, Instant now) {
             return new PropagationTaskResponse(
@@ -163,7 +169,11 @@ public class PropagationController {
                     task.lastError(),
                     task.hubAckReference(),
                     task.correlationId(),
-                    task.updatedAt());
+                    task.updatedAt(),
+                    task.escalated(),
+                    task.escalatedAt(),
+                    task.escalationReason(),
+                    task.nextAttemptAt());
         }
     }
 }

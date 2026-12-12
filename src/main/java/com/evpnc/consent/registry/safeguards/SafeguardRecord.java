@@ -27,7 +27,8 @@ public record SafeguardRecord(
         Instant kvkkNotifiedAt,
         Instant effectiveFrom,
         Instant expiresAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        int version) {
 
     private static final ZoneId ISTANBUL_ZONE = ZoneId.of("Europe/Istanbul");
     private static final int KVKK_NOTIFICATION_BUSINESS_DAYS = 5;
@@ -61,9 +62,32 @@ public record SafeguardRecord(
                     "SAFEGUARD_EXPIRY_INVALID",
                     "expiresAt must be after effectiveFrom");
         }
+        if (version < 1) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "SAFEGUARD_VERSION_INVALID",
+                    "version must be >= 1");
+        }
         hubId = hubId.trim().toLowerCase(Locale.ROOT);
         jurisdictionCountry = jurisdictionCountry.trim().toUpperCase(Locale.ROOT);
         contractReference = contractReference.trim();
+    }
+
+    public SafeguardRecord(
+            UUID safeguardId,
+            TenantId tenantId,
+            String hubId,
+            String jurisdictionCountry,
+            SafeguardMechanism mechanism,
+            String contractReference,
+            SafeguardStatus status,
+            Instant signedAt,
+            Instant kvkkNotifiedAt,
+            Instant effectiveFrom,
+            Instant expiresAt,
+            Instant updatedAt) {
+        this(safeguardId, tenantId, hubId, jurisdictionCountry, mechanism, contractReference,
+                status, signedAt, kvkkNotifiedAt, effectiveFrom, expiresAt, updatedAt, 1);
     }
 
     public Instant notificationDeadline() {
@@ -131,6 +155,7 @@ public record SafeguardRecord(
                 kvkkNotifiedAt,
                 effectiveFrom,
                 expiresAt,
-                revokedAt);
+                revokedAt,
+                version + 1);
     }
 }

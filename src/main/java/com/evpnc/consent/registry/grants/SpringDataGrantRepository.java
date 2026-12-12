@@ -12,14 +12,10 @@ public interface SpringDataGrantRepository extends ListCrudRepository<ConsentGra
 
     List<ConsentGrantEntity> findAllByOrderByCreatedSequenceDesc();
 
-    List<ConsentGrantEntity> findByDriverRefAndHubIdOrderByCreatedSequenceDesc(
-            String driverRef,
-            String hubId);
+    List<ConsentGrantEntity> findByDriverRefAndHubIdOrderByCreatedSequenceDesc(String driverRef, String hubId);
 
     List<ConsentGrantEntity> findByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
-            String driverRef,
-            String hubId,
-            String purposeCode);
+            String driverRef, String hubId, String purposeCode);
 
     Optional<ConsentGrantEntity> findTopByOrderByCreatedSequenceDesc();
 }

@@ -8,5 +8,6 @@ public enum ErrorKind {
     UNAUTHORIZED,
     FORBIDDEN,
     NOT_FOUND,
-    CONFLICT
+    CONFLICT,
+    INTERNAL
 }

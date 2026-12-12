@@ -10,9 +10,7 @@ import org.springframework.data.relational.core.mapping.Table;
  */
 @Table("tenants")
 public record TenantEntity(
-        @Id @Column("tenant_id") String tenantId,
-        @Column("schema_name") String schemaName,
-        @Column("display_name") String displayName,
-        @Column("status") String status,
+        @Id @Column("tenant_id") String tenantId, @Column("schema_name") String schemaName,
+        @Column("display_name") String displayName, @Column("status") String status,
         @Column("created_at") OffsetDateTime createdAt) {
 }

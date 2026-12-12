@@ -10,7 +10,13 @@ import org.springframework.data.repository.ListCrudRepository;
  */
 public interface SpringDataPropagationRepository extends ListCrudRepository<PropagationTaskEntity, UUID> {
 
-    Optional<PropagationTaskEntity> findByGrantIdAndGrantVersion(UUID grantId, int grantVersion);
+    Optional<PropagationTaskEntity> findFirstByGrantIdAndGrantVersionOrderByCreatedSequenceAsc(
+            UUID grantId, int grantVersion);
+
+    Optional<PropagationTaskEntity> findByGrantIdAndGrantVersionAndHubId(UUID grantId, int grantVersion, String hubId);
+
+    Optional<PropagationTaskEntity> findFirstByDriverRefAndPurposeCodeAndHubIdAndCorrelationIdOrderByCreatedSequenceAsc(
+            String driverRef, String purposeCode, String hubId, String correlationId);
 
     List<PropagationTaskEntity> findAllByOrderByCreatedSequenceAsc();
 

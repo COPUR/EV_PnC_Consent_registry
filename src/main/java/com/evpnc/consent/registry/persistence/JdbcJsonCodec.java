@@ -36,9 +36,7 @@ public class JdbcJsonCodec {
     }
 
     public String writeUuidCollection(Collection<UUID> values) {
-        List<String> raw = values == null
-                ? List.of()
-                : values.stream().map(UUID::toString).toList();
+        List<String> raw = values == null ? List.of() : values.stream().map(UUID::toString).toList();
         return objectMapper.writeValueAsString(raw);
     }
 

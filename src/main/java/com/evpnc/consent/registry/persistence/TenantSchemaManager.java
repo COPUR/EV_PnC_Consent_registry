@@ -32,14 +32,8 @@ public class TenantSchemaManager {
         Object lock = schemaLocks.computeIfAbsent(schemaName, ignored -> new Object());
         synchronized (lock) {
             if (!migratedSchemas.containsKey(schemaName)) {
-                Flyway.configure()
-                        .dataSource(dataSource)
-                        .schemas(schemaName)
-                        .defaultSchema(schemaName)
-                        .createSchemas(true)
-                        .locations(TENANT_MIGRATION_LOCATION)
-                        .load()
-                        .migrate();
+                Flyway.configure().dataSource(dataSource).schemas(schemaName).defaultSchema(schemaName)
+                        .createSchemas(true).locations(TENANT_MIGRATION_LOCATION).load().migrate();
                 migratedSchemas.put(schemaName, Boolean.TRUE);
             }
         }

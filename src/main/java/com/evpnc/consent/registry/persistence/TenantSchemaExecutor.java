@@ -88,7 +88,7 @@ public class TenantSchemaExecutor {
     String schemaSwitchSql(String schemaName) {
         TenantSchemaNaming.validateSchemaName(schemaName);
         if (postgresDatabase) {
-            return "SET LOCAL search_path TO " + schemaName;
+            return "SET LOCAL search_path TO " + schemaName + ", public";
         }
         return "SET SCHEMA " + schemaName;
     }

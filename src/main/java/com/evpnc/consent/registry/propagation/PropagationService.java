@@ -1,5 +1,8 @@
 package com.evpnc.consent.registry.propagation;
 
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
+import com.evpnc.consent.registry.outbox.OutboxRepository;
+import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
@@ -7,88 +10,166 @@ import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Manages asynchronous roaming-hub revocation propagation tasks, bounded retries, dead-lettering,
- * and 15-minute SLA tracking (RC-REV-002).
+ * and configurable revocation SLA tracking (RC-REV-002).
  */
 @Service
 public class PropagationService {
+
+    private static final int LOCK_STRIPES = 64;
+    private static final String DEFAULT_PROPAGATION_TOPIC = "ev.consent.revocation-propagation.v1";
 
     private final PropagationRepository propagationRepository;
     private final PropagationDispatcher propagationDispatcher;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
-    private final ConcurrentMap<UUID, Object> taskLocks = new ConcurrentHashMap<>();
+    private final List<String> roamingPartners;
+    private final Duration revocationSla;
+    private final int maxAttempts;
+    private final Duration retryDelay;
+    private final OutboxRepository outboxRepository;
+    private final ObjectMapper objectMapper;
+    private final String propagationTopic;
+    private final int outboxMaxAttempts;
+    private final Object[] taskLockStripes = createStripes(LOCK_STRIPES);
+    private final ConcurrentMap<TenantId, Object> enqueueLocks = new ConcurrentHashMap<>();
 
-    public PropagationService(
-            PropagationRepository propagationRepository,
-            TenantScopeService tenantScopeService,
-            Clock clock) {
-        this(propagationRepository, new DefaultPropagationDispatcher(), tenantScopeService, clock);
+    public PropagationService(PropagationRepository pr, TenantScopeService ts, Clock c) {
+        this(pr, new DefaultPropagationDispatcher(), ts, c);
+    }
+
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c) {
+        this(pr, d, ts, c, "", PropagationTask.REVOCATION_SLA.toSeconds(), PropagationTask.DEFAULT_MAX_ATTEMPTS, 0L);
+    }
+
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
+            String partners, long slaSec, int maxAtt, long retryMs) {
+        this(pr, d, ts, c, partners, slaSec, maxAtt, retryMs,
+                Optional.empty(), Optional.empty(), DEFAULT_PROPAGATION_TOPIC, 0);
     }
 
     @Autowired
-    public PropagationService(
-            PropagationRepository propagationRepository,
-            PropagationDispatcher propagationDispatcher,
-            TenantScopeService tenantScopeService,
-            Clock clock) {
-        this.propagationRepository = Objects.requireNonNull(
-                propagationRepository,
-                "propagationRepository must not be null");
-        this.propagationDispatcher = Objects.requireNonNull(
-                propagationDispatcher,
-                "propagationDispatcher must not be null");
-        this.tenantScopeService = Objects.requireNonNull(
-                tenantScopeService,
-                "tenantScopeService must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
+            @Value("${registry.propagation.roaming-partners:}") String roamingPartnersConfig,
+            @Value("${registry.propagation.revocation-sla-seconds:60}") long revocationSlaSeconds,
+            @Value("${registry.propagation.max-attempts:3}") int maxAttempts,
+            @Value("${registry.propagation.retry-delay-ms:0}") long retryDelayMs,
+            Optional<OutboxRepository> outboxRepository, Optional<ObjectMapper> objectMapper,
+            @Value("${registry.kafka.topics.revocation-propagation:ev.consent.revocation-propagation.v1}")
+            String propagationTopic, @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+        this.propagationRepository = Objects.requireNonNull(pr, "propagationRepository");
+        this.propagationDispatcher = Objects.requireNonNull(d, "propagationDispatcher");
+        this.tenantScopeService = Objects.requireNonNull(ts, "tenantScopeService");
+        this.clock = Objects.requireNonNull(c, "clock");
+        if (revocationSlaSeconds < 1L) {
+            throw new IllegalArgumentException("registry.propagation.revocation-sla-seconds must be >= 1");
+        }
+        if (maxAttempts < 1) { throw new IllegalArgumentException("registry.propagation.max-attempts must be >= 1"); }
+        if (retryDelayMs < 0L) {
+            throw new IllegalArgumentException("registry.propagation.retry-delay-ms must be >= 0");
+        }
+        this.roamingPartners = parseRoamingPartners(roamingPartnersConfig);
+        this.revocationSla = Duration.ofSeconds(revocationSlaSeconds);
+        this.maxAttempts = maxAttempts;
+        this.retryDelay = Duration.ofMillis(retryDelayMs);
+        this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
+        this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.propagationTopic = (propagationTopic == null || propagationTopic.isBlank())
+                ? DEFAULT_PROPAGATION_TOPIC : propagationTopic.trim();
+        this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
     }
 
     public PropagationTask enqueueRevocation(EnqueueRevocationCommand command) {
         Objects.requireNonNull(command, "command must not be null");
-        Optional<PropagationTask> existing = propagationRepository.findByTenantAndGrantVersion(
-                command.tenantId(),
-                command.grantId(),
-                command.grantVersion());
-        if (existing.isPresent()) {
-            return existing.get();
-        }
         Instant createdAt = Objects.requireNonNull(command.revokedAt(), "revokedAt must not be null");
-        PropagationTask task = new PropagationTask(
-                UUID.randomUUID(),
-                command.tenantId(),
-                command.grantId(),
-                command.revocationEventId(),
-                command.grantVersion(),
-                command.driverRef(),
-                command.hubId(),
-                command.purposeCode(),
-                command.reasonCode(),
-                PropagationStatus.PENDING,
-                0,
-                PropagationTask.DEFAULT_MAX_ATTEMPTS,
-                createdAt,
-                createdAt.plus(PropagationTask.REVOCATION_SLA),
-                null,
-                null,
-                null,
-                null,
-                command.correlationId(),
-                createdAt);
-        return propagationRepository.save(task);
+        String commandHub = normalizeHub(command.hubId());
+        List<String> targetHubs = resolveTargetHubs(commandHub);
+        String normalizedDriver = command.driverRef() == null ? "" : command.driverRef().trim();
+        String normalizedPurpose = command.purposeCode() == null
+                ? ""
+                : command.purposeCode().trim().toUpperCase(Locale.ROOT);
+        String normalizedCorrelation = (command.correlationId() == null || command.correlationId().isBlank())
+                ? null
+                : command.correlationId().trim();
+
+        Object lock = enqueueLocks.computeIfAbsent(command.tenantId(), ignored -> new Object());
+        synchronized (lock) {
+            PropagationTask primaryTask = null;
+            for (String targetHub : targetHubs) {
+                Optional<PropagationTask> existing = propagationRepository.findByTenantAndGrantVersionAndHub(
+                        command.tenantId(),
+                        command.grantId(),
+                        command.grantVersion(),
+                        targetHub);
+                PropagationTask resolved;
+                if (existing.isPresent()) {
+                    resolved = existing.get();
+                } else {
+                    Optional<PropagationTask> siblingMatch = (!roamingPartners.isEmpty()
+                            && normalizedCorrelation != null)
+                            ? propagationRepository.findBySiblingCorrelation(
+                                    command.tenantId(),
+                                    normalizedDriver,
+                                    normalizedPurpose,
+                                    targetHub,
+                                    normalizedCorrelation)
+                            : Optional.empty();
+                    if (siblingMatch.isPresent()) {
+                        resolved = siblingMatch.get();
+                    } else {
+                        PropagationTask task = new PropagationTask(
+                                UUID.randomUUID(),
+                                command.tenantId(),
+                                command.grantId(),
+                                command.revocationEventId(),
+                                command.grantVersion(),
+                                command.driverRef(),
+                                targetHub,
+                                command.purposeCode(),
+                                command.reasonCode(),
+                                PropagationStatus.PENDING,
+                                0,
+                                maxAttempts,
+                                createdAt,
+                                createdAt.plus(revocationSla),
+                                null,
+                                null,
+                                null,
+                                null,
+                                normalizedCorrelation,
+                                createdAt,
+                                false,
+                                null,
+                                null,
+                                null);
+                        resolved = propagationRepository.save(task);
+                    }
+                }
+                if (primaryTask == null || targetHub.equals(commandHub)) {
+                    primaryTask = resolved;
+                }
+            }
+            return primaryTask;
+        }
     }
 
     public List<PropagationTask> listTasks(
@@ -101,7 +182,7 @@ public class PropagationService {
         assertCanManagePropagation(principal);
         String normalizedHub = (hubId == null || hubId.isBlank())
                 ? null
-                : hubId.trim().toLowerCase(Locale.ROOT);
+                : normalizeHub(hubId);
         return propagationRepository.findByTenant(tenantId).stream()
                 .filter(task -> normalizedHub == null || task.hubId().equals(normalizedHub))
                 .filter(task -> status == null || task.status() == status)
@@ -117,7 +198,7 @@ public class PropagationService {
         assertCanManagePropagation(principal);
         String normalizedHub = (hubId == null || hubId.isBlank())
                 ? null
-                : hubId.trim().toLowerCase(Locale.ROOT);
+                : normalizeHub(hubId);
 
         List<PropagationTask> candidates = propagationRepository.findByTenant(tenantId).stream()
                 .filter(PropagationTask::isActionable)
@@ -128,9 +209,10 @@ public class PropagationService {
         int deliveredCount = 0;
         int retryableCount = 0;
         int deadLetterCount = 0;
+        int escalatedCount = 0;
 
         for (PropagationTask candidate : candidates) {
-            Object lock = taskLocks.computeIfAbsent(candidate.taskId(), ignored -> new Object());
+            Object lock = taskLockStripes[Math.floorMod(candidate.taskId().hashCode(), LOCK_STRIPES)];
             synchronized (lock) {
                 Optional<PropagationTask> latestOpt = propagationRepository.findByTenantAndId(
                         tenantId,
@@ -140,8 +222,12 @@ public class PropagationService {
                 }
                 PropagationTask current = latestOpt.get();
                 Instant attemptAt = clock.instant();
+                if (current.nextAttemptAt() != null && attemptAt.isBefore(current.nextAttemptAt())) {
+                    continue;
+                }
                 PropagationTask updated = attemptDispatch(current, attemptAt);
                 propagationRepository.save(updated);
+                enqueuePropagationEvent(updated, attemptAt);
                 updatedTasks.add(updated);
 
                 switch (updated.status()) {
@@ -150,6 +236,9 @@ public class PropagationService {
                         break;
                     case FAILED_RETRYABLE:
                         retryableCount++;
+                        break;
+                    case ESCALATED:
+                        escalatedCount++;
                         break;
                     case DEAD_LETTER:
                         deadLetterCount++;
@@ -166,6 +255,7 @@ public class PropagationService {
                 deliveredCount,
                 retryableCount,
                 deadLetterCount,
+                escalatedCount,
                 List.copyOf(updatedTasks));
     }
 
@@ -178,7 +268,7 @@ public class PropagationService {
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         assertCanManagePropagation(principal);
 
-        Object lock = taskLocks.computeIfAbsent(taskId, ignored -> new Object());
+        Object lock = taskLockStripes[Math.floorMod(taskId.hashCode(), LOCK_STRIPES)];
         synchronized (lock) {
             PropagationTask existing = propagationRepository.findByTenantAndId(tenantId, taskId)
                     .orElseThrow(() -> new DomainException(
@@ -198,8 +288,38 @@ public class PropagationService {
             String effectiveAck = (ackReference == null || ackReference.isBlank())
                     ? "manual-ack:" + existing.hubId() + ":" + existing.taskId()
                     : ackReference.trim();
-            return propagationRepository.save(existing.markAcknowledged(clock.instant(), effectiveAck));
+            Instant ackAt = clock.instant();
+            PropagationTask acked = propagationRepository.save(existing.markAcknowledged(ackAt, effectiveAck));
+            enqueuePropagationEvent(acked, ackAt);
+            return acked;
         }
+    }
+
+    private void enqueuePropagationEvent(PropagationTask task, Instant occurredAt) {
+        if (outboxRepository == null) {
+            return;
+        }
+        String tenantValue = task.tenantId().value();
+        UUID eventId = DeterministicEventId.forRevocationPropagation(
+                tenantValue, task.taskId(), task.attemptCount(), task.status().name());
+        String corr = (task.correlationId() != null && !task.correlationId().isBlank()) ? task.correlationId().trim()
+                : OutboxSupport.currentRequestCorrelationId(task.grantId().toString());
+        String eventType = "RevocationPropagationStateChanged";
+        Map<String, Object> payload = OutboxSupport.orderedMap(
+                "eventId", eventId, "eventType", eventType, "eventVersion", 1, "occurredAt", occurredAt,
+                "tenantId", tenantValue, "taskId", task.taskId(), "grantId", task.grantId(),
+                "revocationEventId", task.revocationEventId(), "grantVersion", task.grantVersion(),
+                "driverRef", task.driverRef(), "hubId", task.hubId(), "purposeCode", task.purposeCode(),
+                "reasonCode", task.reasonCode(), "status", task.status().name(), "attemptCount", task.attemptCount(),
+                "maxAttempts", task.maxAttempts(), "slaBreached", task.isSlaBreachedAt(occurredAt),
+                "dueAt", task.dueAt(), "deliveredAt", task.deliveredAt(), "hubAckReference", task.hubAckReference(),
+                "lastError", task.lastError(), "correlationId", corr);
+        String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + task.grantId().toString().toLowerCase(Locale.ROOT)
+                + ":" + task.hubId().toLowerCase(Locale.ROOT);
+        OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue,
+                OutboxSupport.AGGREGATE_PROPAGATION_TASK, task.taskId(), Math.max(1L, task.attemptCount() + 1L),
+                task.driverRef(), eventId, eventType, propagationTopic, key, payload, corr, task.grantId(),
+                outboxMaxAttempts, occurredAt);
     }
 
     private PropagationTask attemptDispatch(PropagationTask task, Instant attemptAt) {
@@ -212,11 +332,50 @@ public class PropagationService {
                 return task.markDispatchedSuccess(attemptAt, ackRef);
             }
             String errorDetail = outcome != null ? outcome.errorDetail() : "Empty dispatch result";
-            return task.markDispatchFailed(attemptAt, errorDetail);
+            return task.markDispatchFailed(attemptAt, errorDetail, retryDelay);
         } catch (RuntimeException ex) {
             String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-            return task.markDispatchFailed(attemptAt, message);
+            return task.markDispatchFailed(attemptAt, message, retryDelay);
         }
+    }
+
+    private List<String> resolveTargetHubs(String commandHub) {
+        if (roamingPartners.isEmpty()) {
+            return List.of(commandHub);
+        }
+        Set<String> ordered = new LinkedHashSet<>();
+        ordered.add(commandHub);
+        ordered.addAll(roamingPartners);
+        return List.copyOf(ordered);
+    }
+
+    private static Object[] createStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
+    }
+
+    private static List<String> parseRoamingPartners(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        Set<String> parsed = new LinkedHashSet<>();
+        for (String token : raw.split(",")) {
+            String trimmed = token.trim().toLowerCase(Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                parsed.add(trimmed);
+            }
+        }
+        return List.copyOf(parsed);
+    }
+
+    private static String normalizeHub(String hubId) {
+        if (hubId == null || hubId.isBlank()) {
+            throw new DomainException(ErrorKind.BAD_REQUEST, "HUB_ID_MISSING", "hubId must not be blank");
+        }
+        return hubId.trim().toLowerCase(Locale.ROOT);
     }
 
     private static void assertCanManagePropagation(PrincipalContext principal) {
@@ -247,6 +406,24 @@ public class PropagationService {
             int deliveredCount,
             int retryableFailureCount,
             int deadLetterCount,
+            int escalatedCount,
             List<PropagationTask> tasks) {
+
+        public DispatchSummary(
+                String tenantId,
+                int processedCount,
+                int deliveredCount,
+                int retryableFailureCount,
+                int deadLetterCount,
+                List<PropagationTask> tasks) {
+            this(
+                    tenantId,
+                    processedCount,
+                    deliveredCount,
+                    retryableFailureCount,
+                    deadLetterCount,
+                    0,
+                    tasks);
+        }
     }
 }

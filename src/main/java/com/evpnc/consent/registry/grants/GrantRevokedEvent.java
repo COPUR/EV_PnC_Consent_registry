@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.grants;
 
+import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Duration;
 import java.time.Instant;
@@ -34,8 +35,13 @@ public record GrantRevokedEvent(
         Instant revokedAt = Objects.requireNonNull(
                 revokedGrant.revokedAt(),
                 "revokedAt must be present on revoked grant");
+        UUID deterministicId = DeterministicEventId.forGrantChanged(
+                revokedGrant.tenantId().value(),
+                revokedGrant.grantId(),
+                revokedGrant.version(),
+                "REVOKED");
         return new GrantRevokedEvent(
-                UUID.randomUUID(),
+                deterministicId,
                 revokedGrant.grantId(),
                 revokedGrant.tenantId(),
                 revokedGrant.version(),

@@ -22,11 +22,8 @@ public class JdbcReceiptRepository implements ReceiptRepository {
     private final TenantSchemaExecutor schemaExecutor;
     private final ObjectMapper objectMapper;
 
-    public JdbcReceiptRepository(
-            SpringDataReceiptRepository repository,
-            JdbcAggregateTemplate aggregateTemplate,
-            TenantSchemaExecutor schemaExecutor,
-            ObjectMapper objectMapper) {
+    public JdbcReceiptRepository(SpringDataReceiptRepository repository, JdbcAggregateTemplate aggregateTemplate,
+            TenantSchemaExecutor schemaExecutor, ObjectMapper objectMapper) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.aggregateTemplate = Objects.requireNonNull(aggregateTemplate, "aggregateTemplate must not be null");
         this.schemaExecutor = Objects.requireNonNull(schemaExecutor, "schemaExecutor must not be null");
@@ -37,14 +34,9 @@ public class JdbcReceiptRepository implements ReceiptRepository {
     public ConsentReceipt save(ConsentReceipt receipt) {
         Objects.requireNonNull(receipt, "receipt must not be null");
         TenantId tenantId = TenantId.of(receipt.tenantId());
-        String serialized = objectMapper.writeValueAsString(receipt);
-        ConsentReceiptEntity entity = new ConsentReceiptEntity(
-                receipt.receiptId(),
-                receipt.grantId(),
-                receipt.version(),
-                receipt.status().name(),
-                JdbcTimeMapper.toOffsetDateTime(receipt.issuedAt()),
-                serialized);
+        ConsentReceiptEntity entity = new ConsentReceiptEntity(receipt.receiptId(), receipt.grantId(),
+                receipt.version(), receipt.status().name(), JdbcTimeMapper.toOffsetDateTime(receipt.issuedAt()),
+                objectMapper.writeValueAsString(receipt));
         schemaExecutor.executeInTenantSchemaVoid(tenantId, () -> {
             if (repository.existsById(entity.receiptId())) {
                 aggregateTemplate.update(entity);
@@ -57,19 +49,14 @@ public class JdbcReceiptRepository implements ReceiptRepository {
 
     @Override
     public Optional<ConsentReceipt> findLatestByTenantAndGrant(TenantId tenantId, UUID grantId) {
-        return schemaExecutor.executeInTenantSchema(
-                tenantId,
-                () -> repository.findTopByGrantIdOrderByVersionDesc(grantId)
-                        .map(this::toDomain));
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> repository.findTopByGrantIdOrderByVersionDesc(grantId).map(this::toDomain));
     }
 
     @Override
     public List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId) {
-        return schemaExecutor.executeInTenantSchema(
-                tenantId,
-                () -> repository.findByGrantIdOrderByVersionAsc(grantId).stream()
-                        .map(this::toDomain)
-                        .toList());
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> repository.findByGrantIdOrderByVersionAsc(grantId).stream().map(this::toDomain).toList());
     }
 
     private ConsentReceipt toDomain(ConsentReceiptEntity entity) {

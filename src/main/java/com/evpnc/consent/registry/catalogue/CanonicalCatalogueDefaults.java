@@ -31,65 +31,37 @@ public final class CanonicalCatalogueDefaults {
     }
 
     private static Map<String, RoamingHub> buildCanonicalHubs() {
-        Map<String, RoamingHub> hubs = new LinkedHashMap<>();
-        hubs.put("hubject", new RoamingHub(
-                CANONICAL_SCOPE, "hubject", "Hubject Intercharge", "DE", true, SEEDED_AT));
-        hubs.put("gireve", new RoamingHub(
-                CANONICAL_SCOPE, "gireve", "GIREVE", "FR", true, SEEDED_AT));
-        hubs.put("eclearing", new RoamingHub(
-                CANONICAL_SCOPE, "eclearing", "e-clearing.net", "NL", true, SEEDED_AT));
-        hubs.put("tr-bilateral", new RoamingHub(
-                CANONICAL_SCOPE, "tr-bilateral", "Turkey Bilateral OCPI", "TR", true, SEEDED_AT));
-        return Map.copyOf(hubs);
+        return Map.of(
+                "hubject", new RoamingHub(CANONICAL_SCOPE, "hubject", "Hubject Intercharge", "DE", true, SEEDED_AT),
+                "gireve", new RoamingHub(CANONICAL_SCOPE, "gireve", "GIREVE", "FR", true, SEEDED_AT),
+                "eclearing", new RoamingHub(CANONICAL_SCOPE, "eclearing", "e-clearing.net", "NL", true, SEEDED_AT),
+                "tr-bilateral", new RoamingHub(
+                        CANONICAL_SCOPE, "tr-bilateral", "Turkey Bilateral OCPI", "TR", true, SEEDED_AT));
     }
 
     private static Map<String, ConsentPurpose> buildCanonicalPurposes() {
         Map<String, ConsentPurpose> purposes = new LinkedHashMap<>();
-        purposes.put("ROAMING_TOKEN_SYNC", canonicalPurpose(
-                "ROAMING_TOKEN_SYNC",
-                "Roaming Token Synchronization",
+        purposes.put("ROAMING_TOKEN_SYNC", canonicalPurpose("ROAMING_TOKEN_SYNC", "Roaming Token Synchronization",
                 "Synchronize pseudonymous OCPI token references to roaming hubs",
                 Set.of("OCPI_TOKEN_UID", "CONTRACT_ID")));
-        purposes.put("ROAMING_SESSION_AUTH", canonicalPurpose(
-                "ROAMING_SESSION_AUTH",
-                "Roaming Session Authorization",
-                "Real-time authorization of EV roaming charging sessions",
+        purposes.put("ROAMING_SESSION_AUTH", canonicalPurpose("ROAMING_SESSION_AUTH",
+                "Roaming Session Authorization", "Real-time authorization of EV roaming charging sessions",
                 Set.of("OCPI_TOKEN_UID", "SESSION_REF", "AUTHORIZATION_REF")));
-        purposes.put("PNC_CERTIFICATE_PROVISIONING", canonicalPurpose(
-                "PNC_CERTIFICATE_PROVISIONING",
+        purposes.put("PNC_CERTIFICATE_PROVISIONING", canonicalPurpose("PNC_CERTIFICATE_PROVISIONING",
                 "Plug and Charge Certificate Provisioning",
                 "Provision pseudonymous EMAID contract certificates via hub certificate pool",
                 Set.of("EMAID", "PCID_REF")));
-        purposes.put("ROAMING_CDR_SETTLEMENT", canonicalPurpose(
-                "ROAMING_CDR_SETTLEMENT",
-                "Roaming CDR Settlement",
-                "Process pseudonymous charge detail records for roaming settlement",
+        purposes.put("ROAMING_CDR_SETTLEMENT", canonicalPurpose("ROAMING_CDR_SETTLEMENT",
+                "Roaming CDR Settlement", "Process pseudonymous charge detail records for roaming settlement",
                 Set.of("CDR_REF", "SESSION_REF", "PAYMENT_REF")));
         return Map.copyOf(purposes);
     }
 
     private static ConsentPurpose canonicalPurpose(
-            String purposeCode,
-            String title,
-            String description,
-            Set<String> dataCategories) {
+            String purposeCode, String title, String description, Set<String> dataCategories) {
         String noticeVersion = "v1.0.0";
-        String noticeHash = CanonicalNoticeHasher.computeHash(
-                purposeCode,
-                noticeVersion,
-                "tr",
-                title,
-                description);
-        return new ConsentPurpose(
-                CANONICAL_SCOPE,
-                purposeCode,
-                title,
-                description,
-                dataCategories,
-                "EXPLICIT_CONSENT",
-                noticeVersion,
-                noticeHash,
-                true,
-                SEEDED_AT);
+        String noticeHash = CanonicalNoticeHasher.computeHash(purposeCode, noticeVersion, "tr", title, description);
+        return new ConsentPurpose(CANONICAL_SCOPE, purposeCode, title, description, dataCategories,
+                "EXPLICIT_CONSENT", noticeVersion, noticeHash, true, SEEDED_AT);
     }
 }

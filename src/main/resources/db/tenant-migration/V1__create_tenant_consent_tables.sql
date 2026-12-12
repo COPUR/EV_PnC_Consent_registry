@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS safeguard_records (
     kvkk_notified_at TIMESTAMP WITH TIME ZONE,
     effective_from TIMESTAMP WITH TIME ZONE NOT NULL,
     expires_at TIMESTAMP WITH TIME ZONE,
-    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS consent_notices (
@@ -189,9 +190,16 @@ CREATE TABLE IF NOT EXISTS propagation_tasks (
     hub_ack_reference VARCHAR(255),
     correlation_id VARCHAR(255),
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    escalated BOOLEAN NOT NULL DEFAULT FALSE,
+    escalated_at TIMESTAMP WITH TIME ZONE,
+    escalation_reason TEXT,
+    next_attempt_at TIMESTAMP WITH TIME ZONE,
     created_sequence BIGINT NOT NULL,
-    CONSTRAINT uq_propagation_tasks_grant_version UNIQUE (grant_id, grant_version)
+    CONSTRAINT uq_propagation_tasks_grant_version_hub UNIQUE (grant_id, grant_version, hub_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_propagation_tasks_seq
     ON propagation_tasks (created_sequence ASC);
+
+CREATE INDEX IF NOT EXISTS idx_propagation_tasks_sibling
+    ON propagation_tasks (driver_ref, purpose_code, hub_id, correlation_id, created_sequence);

@@ -22,11 +22,8 @@ public class JdbcTenantRepository implements TenantRepository {
     private final TenantSchemaManager schemaManager;
     private final TenantSchemaExecutor schemaExecutor;
 
-    public JdbcTenantRepository(
-            SpringDataTenantRepository repository,
-            JdbcAggregateTemplate aggregateTemplate,
-            TenantSchemaManager schemaManager,
-            TenantSchemaExecutor schemaExecutor) {
+    public JdbcTenantRepository(SpringDataTenantRepository repository, JdbcAggregateTemplate aggregateTemplate,
+            TenantSchemaManager schemaManager, TenantSchemaExecutor schemaExecutor) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.aggregateTemplate = Objects.requireNonNull(aggregateTemplate, "aggregateTemplate must not be null");
         this.schemaManager = Objects.requireNonNull(schemaManager, "schemaManager must not be null");
@@ -37,11 +34,8 @@ public class JdbcTenantRepository implements TenantRepository {
     public TenantRecord save(TenantRecord tenantRecord) {
         Objects.requireNonNull(tenantRecord, "tenantRecord must not be null");
         String schemaName = schemaManager.ensureTenantSchema(tenantRecord.tenantId());
-        TenantEntity entity = new TenantEntity(
-                tenantRecord.tenantId().value(),
-                schemaName,
-                tenantRecord.displayName(),
-                tenantRecord.status().name(),
+        TenantEntity entity = new TenantEntity(tenantRecord.tenantId().value(), schemaName,
+                tenantRecord.displayName(), tenantRecord.status().name(),
                 JdbcTimeMapper.toOffsetDateTime(tenantRecord.createdAt()));
         schemaExecutor.executeInGlobalSchema(() -> {
             if (repository.existsById(entity.tenantId())) {
@@ -57,29 +51,25 @@ public class JdbcTenantRepository implements TenantRepository {
     @Override
     public Optional<TenantRecord> findById(TenantId tenantId) {
         Objects.requireNonNull(tenantId, "tenantId must not be null");
-        return schemaExecutor.executeInGlobalSchema(() -> repository.findById(tenantId.value())
-                .map(JdbcTenantRepository::toDomain));
+        return schemaExecutor.executeInGlobalSchema(
+                () -> repository.findById(tenantId.value()).map(JdbcTenantRepository::toDomain));
     }
 
     @Override
     public List<TenantRecord> findAll() {
-        return schemaExecutor.executeInGlobalSchema(() -> repository.findAll().stream()
-                .map(JdbcTenantRepository::toDomain)
-                .toList());
+        return schemaExecutor.executeInGlobalSchema(
+                () -> repository.findAll().stream().map(JdbcTenantRepository::toDomain).toList());
     }
 
     public Optional<String> findSchemaName(TenantId tenantId) {
         Objects.requireNonNull(tenantId, "tenantId must not be null");
-        return schemaExecutor.executeInGlobalSchema(() -> repository.findById(tenantId.value())
-                .map(TenantEntity::schemaName));
+        return schemaExecutor.executeInGlobalSchema(
+                () -> repository.findById(tenantId.value()).map(TenantEntity::schemaName));
     }
 
     private static TenantRecord toDomain(TenantEntity entity) {
         TenantSchemaNaming.validateSchemaName(entity.schemaName());
-        return new TenantRecord(
-                TenantId.of(entity.tenantId()),
-                entity.displayName(),
-                TenantStatus.valueOf(entity.status()),
-                JdbcTimeMapper.toInstant(entity.createdAt()));
+        return new TenantRecord(TenantId.of(entity.tenantId()), entity.displayName(),
+                TenantStatus.valueOf(entity.status()), JdbcTimeMapper.toInstant(entity.createdAt()));
     }
 }
