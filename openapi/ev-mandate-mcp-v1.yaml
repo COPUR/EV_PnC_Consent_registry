@@ -1,0 +1,386 @@
+openapi: 3.1.0
+info:
+  title: EV PnC Family Mandate & Guarded MCP Tool Server API
+  version: 1.0.0
+  description: >
+    CON-40 EV-J-MCP family-local agent mandate lifecycle, per-vehicle/day/month spend caps,
+    counterparty allow-lists, per-agent kill switch, and consent-aware MCP tool server.
+paths:
+  /v1/mandates:
+    post:
+      summary: Create or idempotently replay a family-local agent mandate
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMandateRequest'
+      responses:
+        '201':
+          description: Mandate created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MandateResponse'
+        '200':
+          description: Idempotent replay of existing mandate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MandateResponse'
+        '400':
+          description: Missing or invalid mandate parameters / past expiresAt / missing Idempotency-Key
+        '403':
+          description: Principal not permitted to act for driverRef
+        '409':
+          description: Idempotency-Key conflict on differing mandate payload
+  /v1/mandates/{mandateId}:
+    get:
+      summary: Retrieve mandate state and cumulative per-vehicle spend
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: mandateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Mandate state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MandateResponse'
+        '403':
+          description: Principal not authorized for mandate driver
+        '404':
+          description: Mandate not found
+  /v1/mandates/{mandateId}/revoke:
+    post:
+      summary: Immediately revoke an agent mandate (< 5 s enforcement)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: mandateId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Revoked mandate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MandateResponse'
+        '403':
+          description: Principal not authorized for mandate driver
+        '404':
+          description: Mandate not found
+  /v1/agents/{agentId}/kill-switch:
+    post:
+      summary: Enable or disable the kill switch for an autonomous EV agent
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: X-Principal-Role
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: [ADMIN, DPO]
+        - name: agentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KillSwitchRequest'
+      responses:
+        '200':
+          description: Updated agent kill-switch state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KillSwitchResponse'
+        '400':
+          description: Missing required enabled flag
+        '403':
+          description: Forbidden for roles other than ADMIN or DPO
+  /v1/mcp/tools:
+    get:
+      summary: List read-only ASP-registered guarded EV MCP tool definitions
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '200':
+          description: Tool catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/McpToolDescriptor'
+  /v1/mcp/tools/{toolName}/invoke:
+    post:
+      summary: Invoke a guarded EV MCP tool requiring mandateId, Idempotency-Key, and active consent
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - name: toolName
+          in: path
+          required: true
+          schema:
+            type: string
+            enum:
+              - ev.charging.preauthorize
+              - ev.consent.evaluate
+              - ev.rights.submit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpInvokeRequest'
+      responses:
+        '200':
+          description: Permitted MCP tool invocation result (supports dryRun and idempotent replay)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpInvokeResponse'
+        '400':
+          description: Missing or invalid mandateId, purposeCode, counterpartyId, amountMinor, or Idempotency-Key
+        '403':
+          description: Denied by fail-closed mandate, consent, safeguard, spend-cap, counterparty, or kill-switch gate
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Idempotency-Key conflict on differing invocation payload
+components:
+  parameters:
+    TenantHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+  schemas:
+    CreateMandateRequest:
+      type: object
+      required:
+        - agentId
+        - driverRef
+        - vehicleId
+        - scopes
+        - perTxCapMinor
+        - dailyCapMinor
+        - monthlyCapMinor
+        - currency
+        - allowedCounterparties
+        - expiresAt
+      properties:
+        agentId:
+          type: string
+        driverRef:
+          type: string
+        vehicleId:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        perTxCapMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        dailyCapMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        monthlyCapMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+        allowedCounterparties:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+    MandateResponse:
+      type: object
+      properties:
+        mandateId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        agentId:
+          type: string
+        driverRef:
+          type: string
+        vehicleId:
+          type: string
+        status:
+          type: string
+          enum: [ACTIVE, REVOKED, EXPIRED]
+        scopes:
+          type: array
+          items:
+            type: string
+        perTxCapMinor:
+          type: integer
+          format: int64
+        dailyCapMinor:
+          type: integer
+          format: int64
+        monthlyCapMinor:
+          type: integer
+          format: int64
+        dailySpentMinor:
+          type: integer
+          format: int64
+        monthlySpentMinor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        allowedCounterparties:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+    KillSwitchRequest:
+      type: object
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+        reason:
+          type: string
+    KillSwitchResponse:
+      type: object
+      properties:
+        agentId:
+          type: string
+        enabled:
+          type: boolean
+        reason:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+    McpToolDescriptor:
+      type: object
+      properties:
+        name:
+          type: string
+        requiredScope:
+          type: string
+        requiresConsent:
+          type: boolean
+        mutating:
+          type: boolean
+        supportsDryRun:
+          type: boolean
+        aspCatalogId:
+          type: string
+    McpInvokeRequest:
+      type: object
+      required: [mandateId, counterpartyId]
+      properties:
+        mandateId:
+          type: string
+          format: uuid
+        counterpartyId:
+          type: string
+        purposeCode:
+          type: string
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        dryRun:
+          type: boolean
+          default: false
+    McpInvokeResponse:
+      type: object
+      properties:
+        invocationId:
+          type: string
+          format: uuid
+        toolName:
+          type: string
+        outcome:
+          type: string
+          enum: [PERMITTED, DRY_RUN]
+        dryRun:
+          type: boolean
+        replayed:
+          type: boolean
+        agentId:
+          type: string
+        mandateId:
+          type: string
+          format: uuid
+        consentId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+        counterpartyId:
+          type: string
+        chargedMinor:
+          type: integer
+          format: int64
+        remainingDailyMinor:
+          type: integer
+          format: int64
+        remainingMonthlyMinor:
+          type: integer
+          format: int64
+        traceparent:
+          type: string
+    ProblemDetails:
+      type: object
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
