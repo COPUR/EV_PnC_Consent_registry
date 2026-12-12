@@ -1,0 +1,400 @@
+openapi: 3.1.0
+info:
+  title: EV PnC EU Data Act Third-Party Vehicle & Charging Data Sharing API
+  version: 1.0.0
+  description: |
+    Contract-first OpenAPI 3.1.0 specification for CON-37 / EV-13:
+    Driver-consented third-party sharing of pseudonymous connected-vehicle and EV charging data
+    under EU Data Act (Regulation (EU) 2023/2854), with mandatory human confirmation per share
+    (EV-J4 guardrail), KVKK safeguard gating, immediate revocation, and W3C traceparent outbox audit.
+servers:
+  - url: http://127.0.0.1:18101
+    description: Local con-mvp registry service
+paths:
+  /v1/data-act/shares:
+    get:
+      summary: List EU Data Act third-party data shares for a tenant/driver
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - name: driverRef
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of driver Data Act shares
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DataActShareResponse'
+        '403':
+          description: Cross-driver IDOR denied
+    post:
+      summary: Request a new EU Data Act third-party vehicle/charging share (starts in PENDING_CONFIRMATION)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDataActShareRequest'
+      responses:
+        '201':
+          description: Data Act share created in PENDING_CONFIRMATION
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActShareResponse'
+        '200':
+          description: Idempotent replay of existing share request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActShareResponse'
+        '400':
+          description: Invalid payload, raw PII category forbidden, or invalid expiry
+        '403':
+          description: Missing active grant, invalid KVKK safeguard, or IDOR mismatch
+        '409':
+          description: Idempotency-Key reused with different payload
+  /v1/data-act/shares/{shareId}:
+    get:
+      summary: Retrieve an EU Data Act share by ID
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/ShareIdPath'
+      responses:
+        '200':
+          description: Data Act share details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActShareResponse'
+        '403':
+          description: Cross-driver IDOR denied
+        '404':
+          description: Share not found
+  /v1/data-act/shares/{shareId}/confirm:
+    post:
+      summary: Explicit human driver confirmation activating an EU Data Act third-party share
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/ShareIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmDataActShareRequest'
+      responses:
+        '200':
+          description: Share confirmed by human driver and activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActShareResponse'
+        '403':
+          description: Non-driver cannot self-confirm (HUMAN_CONFIRMATION_REQUIRED) or inactive grant/safeguard
+        '404':
+          description: Share not found
+        '409':
+          description: Share revoked/expired or Idempotency-Key payload conflict
+  /v1/data-act/shares/{shareId}/access:
+    post:
+      summary: Third-party authorized access to pseudonymous EU Data Act vehicle/charging data package
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/ShareIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccessDataActShareRequest'
+      responses:
+        '200':
+          description: Pseudonymous vehicle & charging data package returned and audited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActAccessResponse'
+        '400':
+          description: Invalid recipient or raw PII requested
+        '403':
+          description: Share unconfirmed, revoked, expired, recipient mismatch, or consent/safeguard revoked
+        '404':
+          description: Share not found
+        '409':
+          description: Idempotency-Key conflict
+  /v1/data-act/shares/{shareId}/revoke:
+    post:
+      summary: Immediately revoke an EU Data Act third-party data share (< 5 s enforcement)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PrincipalRoleHeader'
+        - $ref: '#/components/parameters/PrincipalIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+        - $ref: '#/components/parameters/ShareIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Revoked Data Act share (idempotent on repeat revoke)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataActShareResponse'
+        '403':
+          description: Principal not authorized for share driver
+        '404':
+          description: Share not found
+components:
+  parameters:
+    TenantHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        maxLength: 220
+    PrincipalRoleHeader:
+      name: X-Principal-Role
+      in: header
+      required: false
+      schema:
+        type: string
+        enum: [DRIVER, EMSP_SERVICE, DPO, ADMIN]
+    PrincipalIdHeader:
+      name: X-Principal-Id
+      in: header
+      required: false
+      schema:
+        type: string
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+    ShareIdPath:
+      name: shareId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    CreateDataActShareRequest:
+      type: object
+      required:
+        - driverRef
+        - vehicleId
+        - recipientId
+        - hubId
+        - dataCategories
+        - expiresAt
+      properties:
+        driverRef:
+          type: string
+          maxLength: 255
+        vehicleId:
+          type: string
+          maxLength: 128
+        recipientId:
+          type: string
+          maxLength: 128
+        recipientName:
+          type: string
+          maxLength: 255
+        hubId:
+          type: string
+          maxLength: 128
+        purposeCode:
+          type: string
+          default: DATA_ACT_VEHICLE_CHARGING_SHARE
+        dataCategories:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        mandateId:
+          type: string
+          format: uuid
+        expiresAt:
+          type: string
+          format: date-time
+    ConfirmDataActShareRequest:
+      type: object
+      properties:
+        confirmationChannel:
+          type: string
+          default: DRIVER_APP
+    AccessDataActShareRequest:
+      type: object
+      required:
+        - recipientId
+      properties:
+        recipientId:
+          type: string
+          maxLength: 128
+        requestedCategories:
+          type: array
+          items:
+            type: string
+        mandateId:
+          type: string
+          format: uuid
+    DataActShareResponse:
+      type: object
+      required:
+        - shareId
+        - tenantId
+        - driverRef
+        - vehicleId
+        - recipientId
+        - hubId
+        - purposeCode
+        - grantId
+        - dataCategories
+        - status
+        - humanConfirmed
+        - expiresAt
+        - createdAt
+        - updatedAt
+      properties:
+        shareId:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+        driverRef:
+          type: string
+        vehicleId:
+          type: string
+        recipientId:
+          type: string
+        recipientName:
+          type: string
+        hubId:
+          type: string
+        purposeCode:
+          type: string
+        grantId:
+          type: string
+          format: uuid
+        mandateId:
+          type: string
+          format: uuid
+          nullable: true
+        dataCategories:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+          enum: [PENDING_CONFIRMATION, ACTIVE, REVOKED, EXPIRED]
+        humanConfirmed:
+          type: boolean
+        confirmedBy:
+          type: string
+          nullable: true
+        confirmedAt:
+          type: string
+          format: date-time
+          nullable: true
+        revokedAt:
+          type: string
+          format: date-time
+          nullable: true
+        revocationReason:
+          type: string
+          nullable: true
+        expiresAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        traceparent:
+          type: string
+          nullable: true
+    DataActAccessResponse:
+      type: object
+      required:
+        - accessId
+        - shareId
+        - driverRef
+        - vehicleId
+        - recipientId
+        - grantId
+        - grantedCategories
+        - replayed
+        - traceparent
+        - accessedAt
+        - payload
+      properties:
+        accessId:
+          type: string
+          format: uuid
+        shareId:
+          type: string
+          format: uuid
+        driverRef:
+          type: string
+        vehicleId:
+          type: string
+        recipientId:
+          type: string
+        grantId:
+          type: string
+          format: uuid
+        grantedCategories:
+          type: array
+          items:
+            type: string
+        replayed:
+          type: boolean
+        traceparent:
+          type: string
+        accessedAt:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true

@@ -158,7 +158,7 @@ public class JdbcNoticeRepository implements NoticeRepository {
 
     private static Map<UUID, ConsentNotice> buildCanonicalNotices() {
         Map<UUID, ConsentNotice> seeded = new LinkedHashMap<>();
-        for (ConsentPurpose purpose : CanonicalCatalogueDefaults.canonicalPurposes().values()) {
+        for (ConsentPurpose purpose : CanonicalCatalogueDefaults.canonicalV1NoticePurposes().values()) {
             UUID noticeId = UUID.nameUUIDFromBytes(
                     ("evpnc:notice:" + purpose.purposeCode() + ":" + purpose.noticeVersion() + ":" + DEFAULT_LANGUAGE)
                             .getBytes(StandardCharsets.UTF_8));

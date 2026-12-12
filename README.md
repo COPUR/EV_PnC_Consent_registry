@@ -56,6 +56,7 @@ Modular monolith core implemented with Spring Data JDBC + PostgreSQL tenant-scop
 - `rights`: KVKK Art. 11 data-subject rights requests (`ACCESS`, `RECTIFICATION`, `ERASURE`, `WITHDRAWAL`, `OBJECTION`) with automatic active grant revocation on `ERASURE`/`WITHDRAWAL` resolution (`/api/v1/rights/requests`, `/api/v1/rights/requests/{requestId}/resolve`).
 - `propagation`: roaming-hub revocation propagation queue with 15-minute SLA (`dueAt`), retry/dead-letter transitions, dispatch, and acknowledgement (`/api/v1/propagation/tasks`, `/api/v1/propagation/dispatch`, `/api/v1/propagation/tasks/{taskId}/ack`).
 - `mandate`: EV-J family-local autonomous agent mandates, per-vehicle/day/month spend caps, counterparty allow-lists, per-agent kill switches, and guarded MCP tool server ([`openapi/ev-mandate-mcp-v1.yaml`](openapi/ev-mandate-mcp-v1.yaml): `/v1/mandates`, `/v1/agents/{agentId}/kill-switch`, `/v1/mcp/tools`, `/v1/mcp/tools/{toolName}/invoke`).
+- `dataact`: EV-13 EU Data Act third-party connected-vehicle & charging data sharing under consent and mandatory human confirmation ([`openapi/ev-data-act-sharing-v1.yaml`](openapi/ev-data-act-sharing-v1.yaml), [`asyncapi/ev-data-act-events-v1.yaml`](asyncapi/ev-data-act-events-v1.yaml): `/v1/data-act/shares`, `/{shareId}/confirm`, `/{shareId}/access`, `/{shareId}/revoke`, CloudEvents topic `ev.consent.data-act-share-changed.v1`, Api-Souq-Plus catalog alignment).
 
 ## License
 
