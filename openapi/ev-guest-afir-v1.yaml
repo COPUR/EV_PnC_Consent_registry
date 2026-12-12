@@ -1,0 +1,333 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: EV PnC Guest Ad-Hoc Charging & AFIR Price Transparency API (CON-36 / EV-J3)
+  version: 1.0.0
+  description: |
+    Contract-first OpenAPI 3.1.0 specification for CON-36 / EV-J3 (EV-06 & EV-07,
+    AFIR Regulation EU 2023/1804): transparent ad-hoc pricing and account-free,
+    consent-bundling-free pre-authorisation & CDR capture at `/v1/guest/**` and
+    `/api/v1/guest/**`. Legal basis is `AFIR_AD_HOC_STATUTORY` (no signup or
+    marketing consent required; zero PAN or raw PII persisted per ADR-0013).
+servers:
+  - url: https://api.consent.evpnc.example
+    description: Production Consent Registry gateway (RS256 Bearer JWT)
+  - url: https://sandbox.consent.evpnc.example
+    description: Non-production contract sandbox
+security:
+  - bearerJwt: []
+paths:
+  /v1/guest/evses/{evseUid}/channel:
+    put:
+      summary: Publish or update AFIR ad-hoc tariff disclosure for an EVSE (EMSP/ADMIN)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/EvseUidPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishAdHocChannelRequest'
+      responses:
+        '200':
+          description: Ad-hoc EVSE channel updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdHocChannelResponse'
+        '400':
+          $ref: '#/components/responses/ProblemError'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '403':
+          $ref: '#/components/responses/ProblemError'
+    get:
+      summary: Read transparent AFIR ad-hoc pricing channel before charging (EV-06)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/EvseUidPath'
+      responses:
+        '200':
+          description: Transparent ad-hoc tariff disclosure
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdHocChannelResponse'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+  /v1/guest/quotes:
+    post:
+      summary: Issue an idempotent transparent AFIR price quote for a guest session (EV-06)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGuestQuoteRequest'
+      responses:
+        '201':
+          description: Quoted ad-hoc price
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestQuoteResponse'
+        '400':
+          $ref: '#/components/responses/ProblemError'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+  /v1/guest/preauthorizations:
+    post:
+      summary: Pre-authorise guest ad-hoc charge without signup or forced consent (EV-07)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuestPreauthRequest'
+      responses:
+        '201':
+          description: Pre-authorisation approved and session ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestPreauthResponse'
+        '400':
+          $ref: '#/components/responses/ProblemError'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '402':
+          $ref: '#/components/responses/ProblemError'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+  /v1/guest/preauthorizations/{preauthId}/capture:
+    post:
+      summary: Capture CDR energy total against guest pre-authorisation exactly once (EV-07)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/PreauthIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GuestCaptureRequest'
+      responses:
+        '200':
+          description: Guest charge captured cleanly
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GuestPreauthResponse'
+        '400':
+          $ref: '#/components/responses/ProblemError'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TenantHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    EvseUidPath:
+      name: evseUid
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    PreauthIdPath:
+      name: preauthId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 4
+        maxLength: 128
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$'
+  responses:
+    ProblemError:
+      description: RFC 9457 error response
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    PublishAdHocChannelRequest:
+      type: object
+      additionalProperties: false
+      required: [unitPricePerKwh, currency, sessionFee, vatIncluded]
+      properties:
+        unitPricePerKwh:
+          type: number
+          minimum: 0.01
+        currency:
+          type: string
+          enum: [TRY, EUR, AED]
+        sessionFee:
+          type: number
+          minimum: 0
+        vatIncluded:
+          type: boolean
+    AdHocChannelResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - evseUid
+        - tenantId
+        - unitPricePerKwh
+        - currency
+        - sessionFee
+        - vatIncluded
+        - legalBasis
+        - accountRequired
+        - consentRequired
+        - updatedAt
+      properties:
+        evseUid: { type: string }
+        tenantId: { type: string }
+        unitPricePerKwh: { type: number }
+        currency: { type: string }
+        sessionFee: { type: number }
+        vatIncluded: { type: boolean }
+        legalBasis: { type: string, enum: [AFIR_AD_HOC_STATUTORY] }
+        accountRequired: { type: boolean, enum: [false] }
+        consentRequired: { type: boolean, enum: [false] }
+        updatedAt: { type: string, format: date-time }
+    CreateGuestQuoteRequest:
+      type: object
+      additionalProperties: false
+      required: [evseUid, requestedMaxAmount]
+      properties:
+        evseUid: { type: string, minLength: 1, maxLength: 64 }
+        requestedMaxAmount: { type: number, minimum: 1 }
+    GuestQuoteResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - quoteId
+        - tenantId
+        - evseUid
+        - unitPricePerKwh
+        - sessionFee
+        - maxAmount
+        - currency
+        - vatIncluded
+        - legalBasis
+        - consentBundlingProhibited
+        - expiresAt
+      properties:
+        quoteId: { type: string, format: uuid }
+        tenantId: { type: string }
+        evseUid: { type: string }
+        unitPricePerKwh: { type: number }
+        sessionFee: { type: number }
+        maxAmount: { type: number }
+        currency: { type: string }
+        vatIncluded: { type: boolean }
+        legalBasis: { type: string, enum: [AFIR_AD_HOC_STATUTORY] }
+        consentBundlingProhibited: { type: boolean, enum: [true] }
+        expiresAt: { type: string, format: date-time }
+    GuestPreauthRequest:
+      type: object
+      additionalProperties: false
+      required: [quoteId, paymentMethod, amount]
+      properties:
+        quoteId: { type: string, format: uuid }
+        paymentMethod: { type: string, enum: [CARD_PRESENT, QR_WEB_PAY] }
+        amount: { type: number, minimum: 1 }
+        marketingConsentRequested: { type: boolean }
+        accountSignupForced: { type: boolean }
+        simulateDecline: { type: boolean }
+    GuestPreauthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - preauthId
+        - quoteId
+        - tenantId
+        - evseUid
+        - paymentId
+        - paymentMethod
+        - authorizedAmount
+        - capturedAmount
+        - currency
+        - status
+        - legalBasis
+        - accountRequired
+        - updatedAt
+      properties:
+        preauthId: { type: string, format: uuid }
+        quoteId: { type: string, format: uuid }
+        tenantId: { type: string }
+        evseUid: { type: string }
+        paymentId: { type: string }
+        paymentMethod: { type: string }
+        authorizedAmount: { type: number }
+        capturedAmount: { type: number }
+        currency: { type: string }
+        status: { type: string, enum: [AUTHORIZED, CAPTURED, DECLINED] }
+        legalBasis: { type: string, enum: [AFIR_AD_HOC_STATUTORY] }
+        accountRequired: { type: boolean, enum: [false] }
+        updatedAt: { type: string, format: date-time }
+    GuestCaptureRequest:
+      type: object
+      additionalProperties: false
+      required: [deliveredKwh]
+      properties:
+        deliveredKwh: { type: number, minimum: 0.01 }
+    ProblemDetails:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, detail, instance, timestamp]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }
+        instance: { type: string }
+        timestamp: { type: string, format: date-time }
