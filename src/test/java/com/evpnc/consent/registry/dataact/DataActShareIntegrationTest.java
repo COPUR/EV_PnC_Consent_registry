@@ -127,7 +127,7 @@ class DataActShareIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
 
-        // 5. Genuine human DRIVER confirmation activates share
+        // 5. Genuine human DRIVER confirmation activates share (+ same-key idempotent replay)
         mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/confirm")
                         .header("X-Tenant-Id", tenant)
                         .header("Idempotency-Key", "idem-conf-driver")
@@ -140,8 +140,17 @@ class DataActShareIntegrationTest {
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.humanConfirmed").value(true))
                 .andExpect(jsonPath("$.confirmedBy").value(driver));
+        mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/confirm")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-conf-driver")
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", driver)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"confirmationChannel\":\"DRIVER_APP\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
 
-        // 6. Wrong recipient denied (403); authorized recipient receives pseudonymous package + replay
+        // 6. Wrong recipient denied (403); wrong mandate denied; authorized access + replay
         mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/access")
                         .header("X-Tenant-Id", tenant)
                         .header("Idempotency-Key", "idem-acc-wrong-rec")
@@ -149,6 +158,14 @@ class DataActShareIntegrationTest {
                         .content(accessPayload("rogue-third-party", List.of("CHARGING_SESSION_DATA"), mandateId)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("DATA_ACT_RECIPIENT_FORBIDDEN"));
+        mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/access")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-acc-wrong-mnd")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(accessPayload(
+                                "fleet-analytics-eu", List.of("CHARGING_SESSION_DATA"), UUID.randomUUID())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("MANDATE_MISMATCH"));
 
         String accBody = accessPayload("fleet-analytics-eu", List.of("CHARGING_SESSION_DATA"), mandateId);
         mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/access")
@@ -159,6 +176,7 @@ class DataActShareIntegrationTest {
                         .content(accBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.shareId").value(shareId))
+                .andExpect(jsonPath("$.vehicleRef").exists())
                 .andExpect(jsonPath("$.replayed").value(false))
                 .andExpect(jsonPath("$.traceparent").value(traceparent))
                 .andExpect(jsonPath("$.payload.pseudonymousVehicleRef").exists());
@@ -170,7 +188,11 @@ class DataActShareIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.replayed").value(true));
 
-        // 7. IDOR GET + Revocation immediately blocks further access (< 5 s)
+        // 7. IDOR GET + listShares + Revocation fails closed even on SAME Idempotency-Key
+        mockMvc.perform(get("/v1/data-act/shares").header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER").header("X-Principal-Id", driver))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
         mockMvc.perform(get("/v1/data-act/shares/" + shareId)
                         .header("X-Tenant-Id", tenant)
                         .header("X-Principal-Role", "DRIVER")
@@ -186,13 +208,13 @@ class DataActShareIntegrationTest {
                 .andExpect(jsonPath("$.status").value("REVOKED"));
         mockMvc.perform(post("/v1/data-act/shares/" + shareId + "/access")
                         .header("X-Tenant-Id", tenant)
-                        .header("Idempotency-Key", "idem-acc-after-rev")
+                        .header("Idempotency-Key", "idem-acc-ok")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(accBody))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("DATA_ACT_SHARE_REVOKED"));
 
-        // 8. Verify Data Act access log & CloudEvents outbox events (traceparent + mandateid)
+        // 8. Verify Data Act access log & CloudEvents outbox events (traceparent, mandateid, vehicleRef)
         assertThat(dataActRepository.findAccessLogsByTenant(
                 com.evpnc.consent.registry.tenancy.TenantId.of(tenant))).isNotEmpty();
         List<OutboxEvent> events = outboxRepository.findEvents(tenant,
@@ -202,8 +224,32 @@ class DataActShareIntegrationTest {
                 .contains("DataActShareRequested", "DataActShareActivated",
                         "DataActShareAccessed", "DataActShareRevoked");
         JsonNode headers = objectMapper.readTree(events.getFirst().headersJson());
+        JsonNode evPayload = objectMapper.readTree(events.getFirst().payloadJson());
         assertThat(headers.get("traceparent").asString()).isEqualTo(traceparent);
         assertThat(headers.get("mandateid").asString()).startsWith("mnd-");
+        assertThat(evPayload.get("vehicleRef").asString()).startsWith("vref-");
+
+        // 9. Underlying grant revocation blocks active share access
+        MvcResult s2 = mockMvc.perform(post("/v1/data-act/shares")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-da-2")
+                        .contentType(MediaType.APPLICATION_JSON).content(createPayload))
+                .andExpect(status().isCreated()).andReturn();
+        String share2 = objectMapper.readTree(s2.getResponse().getContentAsString()).get("shareId").asString();
+        mockMvc.perform(post("/v1/data-act/shares/" + share2 + "/confirm")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-conf-2")
+                        .header("X-Principal-Role", "DRIVER").header("X-Principal-Id", driver)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/v1/grants/" + grantId + "/revoke")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-grt-rev")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/v1/data-act/shares/" + share2 + "/access")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-acc-s2")
+                        .contentType(MediaType.APPLICATION_JSON).content(accBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("CONSENT_NOT_ACTIVE"));
     }
 
     private String sharePayload(String driver, String vehicleId, String recipientId, String hubId,

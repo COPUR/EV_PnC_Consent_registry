@@ -57,14 +57,14 @@ components:
             type: string
       payload:
         type: object
-        required: [shareId, driverRef, vehicleId, recipientId, grantId, status, eventType]
+        required: [shareId, driverRef, vehicleRef, recipientId, grantId, status, eventType]
         properties:
           shareId:
             type: string
             format: uuid
           driverRef:
             type: string
-          vehicleId:
+          vehicleRef:
             type: string
           recipientId:
             type: string

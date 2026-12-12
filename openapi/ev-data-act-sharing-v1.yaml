@@ -3,13 +3,18 @@ info:
   title: EV PnC EU Data Act Third-Party Vehicle & Charging Data Sharing API
   version: 1.0.0
   description: |
-    Contract-first OpenAPI 3.1.0 specification for CON-37 / EV-13:
+    Contract-first OpenAPI 3.1.0 specification for CON-37 / EV-13 (paths served at `/v1/data-act/**`
+    and `/api/v1/data-act/**` alias):
     Driver-consented third-party sharing of pseudonymous connected-vehicle and EV charging data
     under EU Data Act (Regulation (EU) 2023/2854), with mandatory human confirmation per share
     (EV-J4 guardrail), KVKK safeguard gating, immediate revocation, and W3C traceparent outbox audit.
 servers:
-  - url: http://127.0.0.1:18101
-    description: Local con-mvp registry service
+  - url: https://api.consent.evpnc.example
+    description: Production Consent Registry gateway (RS256 Bearer JWT)
+  - url: https://sandbox.consent.evpnc.example
+    description: Non-production contract sandbox
+security:
+  - bearerJwt: []
 paths:
   /v1/data-act/shares:
     get:
@@ -32,6 +37,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/DataActShareResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
           description: Cross-driver IDOR denied
     post:
@@ -63,8 +70,10 @@ paths:
                 $ref: '#/components/schemas/DataActShareResponse'
         '400':
           description: Invalid payload, raw PII category forbidden, or invalid expiry
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
-          description: Missing active grant, invalid KVKK safeguard, or IDOR mismatch
+          description: Missing active grant, category exceed, invalid KVKK safeguard, or IDOR mismatch
         '409':
           description: Idempotency-Key reused with different payload
   /v1/data-act/shares/{shareId}:
@@ -82,6 +91,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataActShareResponse'
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
           description: Cross-driver IDOR denied
         '404':
@@ -109,6 +120,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataActShareResponse'
+        '400':
+          description: Missing or invalid Idempotency-Key
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
           description: Non-driver cannot self-confirm (HUMAN_CONFIRMATION_REQUIRED) or inactive grant/safeguard
         '404':
@@ -140,8 +155,10 @@ paths:
                 $ref: '#/components/schemas/DataActAccessResponse'
         '400':
           description: Invalid recipient or raw PII requested
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
-          description: Share unconfirmed, revoked, expired, recipient mismatch, or consent/safeguard revoked
+          description: Share unconfirmed, revoked, expired, recipient/mandate mismatch, or consent/safeguard revoked
         '404':
           description: Share not found
         '409':
@@ -171,11 +188,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataActShareResponse'
+        '400':
+          description: Invalid tenant header or request
+        '401':
+          description: Missing or invalid Bearer JWT
         '403':
           description: Principal not authorized for share driver
         '404':
           description: Share not found
 components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
     TenantHeader:
       name: X-Tenant-Id
@@ -189,7 +215,7 @@ components:
       required: true
       schema:
         type: string
-        maxLength: 220
+        maxLength: 200
     PrincipalRoleHeader:
       name: X-Principal-Role
       in: header
@@ -229,7 +255,7 @@ components:
       properties:
         driverRef:
           type: string
-          maxLength: 255
+          maxLength: 128
         vehicleId:
           type: string
           maxLength: 128
@@ -250,6 +276,7 @@ components:
           minItems: 1
           items:
             type: string
+            enum: [VEHICLE_TELEMETRY_SUMMARY, CHARGING_SESSION_DATA, BATTERY_STATE_OF_CHARGE, CDR_SUMMARY]
         mandateId:
           type: string
           format: uuid
@@ -274,6 +301,7 @@ components:
           type: array
           items:
             type: string
+            enum: [VEHICLE_TELEMETRY_SUMMARY, CHARGING_SESSION_DATA, BATTERY_STATE_OF_CHARGE, CDR_SUMMARY]
         mandateId:
           type: string
           format: uuid
@@ -316,9 +344,8 @@ components:
           type: string
           format: uuid
         mandateId:
-          type: string
+          type: ["string", "null"]
           format: uuid
-          nullable: true
         dataCategories:
           type: array
           items:
@@ -329,19 +356,15 @@ components:
         humanConfirmed:
           type: boolean
         confirmedBy:
-          type: string
-          nullable: true
+          type: ["string", "null"]
         confirmedAt:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
         revokedAt:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
         revocationReason:
-          type: string
-          nullable: true
+          type: ["string", "null"]
         expiresAt:
           type: string
           format: date-time
@@ -352,15 +375,14 @@ components:
           type: string
           format: date-time
         traceparent:
-          type: string
-          nullable: true
+          type: ["string", "null"]
     DataActAccessResponse:
       type: object
       required:
         - accessId
         - shareId
         - driverRef
-        - vehicleId
+        - vehicleRef
         - recipientId
         - grantId
         - grantedCategories
@@ -377,7 +399,7 @@ components:
           format: uuid
         driverRef:
           type: string
-        vehicleId:
+        vehicleRef:
           type: string
         recipientId:
           type: string

@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS data_act_shares (
     created_sequence BIGINT NOT NULL UNIQUE
 );
 
+CREATE INDEX IF NOT EXISTS idx_data_act_shares_driver_seq
+    ON data_act_shares (driver_ref, created_sequence DESC);
+
 CREATE TABLE IF NOT EXISTS data_act_idempotency_entries (
     scoped_key VARCHAR(255) PRIMARY KEY,
     fingerprint TEXT NOT NULL,

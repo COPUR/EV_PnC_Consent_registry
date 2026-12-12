@@ -4,6 +4,7 @@ import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
@@ -21,15 +22,17 @@ public record DataActShare(
         Instant confirmedAt, Instant revokedAt, String revocationReason, Instant expiresAt,
         Instant createdAt, Instant updatedAt) {
 
-    public static final Set<String> RAW_PII_CATEGORIES = Set.of(
-            "VIN", "PLATE", "LICENSE_PLATE", "TCKN", "EMAIL", "PHONE", "NAME", "FULL_NAME",
-            "NATIONAL_ID", "ADDRESS", "PAYMENT_CARD_PAN");
+    public static final Set<String> ALLOWED_DATA_CATEGORIES = Set.of(
+            "VEHICLE_TELEMETRY_SUMMARY", "CHARGING_SESSION_DATA", "BATTERY_STATE_OF_CHARGE", "CDR_SUMMARY");
+
+    private static final List<String> RAW_PII_PATTERNS = List.of(
+            "VIN", "PLATE", "TCKN", "EMAIL", "PHONE", "NAME", "NATIONAL_ID", "ADDRESS", "PAN");
 
     public DataActShare {
         Objects.requireNonNull(shareId, "shareId must not be null");
         Objects.requireNonNull(tenantId, "tenantId must not be null");
-        driverRef = requireBounded(driverRef, 255, "DRIVER_REF_MISSING", "driverRef must be 1..255 chars");
-        vehicleId = requireBounded(vehicleId, 128, "VEHICLE_ID_MISSING", "vehicleId must be 1..128 chars");
+        driverRef = requirePseudonymous(driverRef, 128, "DRIVER_REF_MISSING", "driverRef 1..128 pseudonymous");
+        vehicleId = requirePseudonymous(vehicleId, 128, "VEHICLE_ID_MISSING", "vehicleId 1..128 pseudonymous");
         recipientId = requireBounded(recipientId, 128, "RECIPIENT_ID_MISSING", "recipientId must be 1..128 chars")
                 .toLowerCase(Locale.ROOT);
         recipientName = requireBounded(recipientName, 255, "RECIPIENT_NAME_MISSING",
@@ -57,9 +60,13 @@ public record DataActShare(
                 continue;
             }
             String token = item.trim().toUpperCase(Locale.ROOT);
-            if (RAW_PII_CATEGORIES.contains(token)) {
+            if (RAW_PII_PATTERNS.stream().anyMatch(token::contains)) {
                 throw new DomainException(ErrorKind.BAD_REQUEST, "RAW_PII_FORBIDDEN",
                         "Raw PII data category forbidden under ADR-0013: " + token);
+            }
+            if (!ALLOWED_DATA_CATEGORIES.contains(token)) {
+                throw new DomainException(ErrorKind.BAD_REQUEST, "DATA_CATEGORY_NOT_ALLOWED",
+                        "Unsupported Data Act category (allow-list only): " + token);
             }
             normalized.add(token);
         }
@@ -90,7 +97,7 @@ public record DataActShare(
 
     public DataActShare confirmByHuman(String driverPrincipal, Instant at) {
         Objects.requireNonNull(at, "at must not be null");
-        String actor = requireBounded(driverPrincipal, 255, "PRINCIPAL_MISSING", "driver principal required");
+        String actor = requireBounded(driverPrincipal, 128, "PRINCIPAL_MISSING", "driver principal required");
         if (status == DataActShareStatus.REVOKED) {
             throw new DomainException(ErrorKind.CONFLICT, "DATA_ACT_SHARE_REVOKED",
                     "Cannot confirm a revoked share");
@@ -116,6 +123,15 @@ public record DataActShare(
         return new DataActShare(shareId, tenantId, driverRef, vehicleId, recipientId, recipientName, hubId,
                 purposeCode, grantId, mandateId, dataCategories, DataActShareStatus.REVOKED, humanConfirmed,
                 confirmedBy, confirmedAt, at, normalizedReason, expiresAt, createdAt, at);
+    }
+
+    private static String requirePseudonymous(String value, int maxLen, String code, String msg) {
+        String trimmed = requireBounded(value, maxLen, code, msg);
+        if (trimmed.contains("@")) {
+            throw new DomainException(ErrorKind.BAD_REQUEST, "RAW_PII_FORBIDDEN",
+                    "Pseudonymous reference required (email prohibited)");
+        }
+        return trimmed;
     }
 
     private static String requireBounded(String value, int maxLen, String code, String msg) {
