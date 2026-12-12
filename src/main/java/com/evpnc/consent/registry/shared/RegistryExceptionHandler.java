@@ -174,6 +174,8 @@ public class RegistryExceptionHandler {
                 return HttpStatus.UNAUTHORIZED;
             case FORBIDDEN:
                 return HttpStatus.FORBIDDEN;
+            case PAYMENT_REQUIRED:
+                return HttpStatus.PAYMENT_REQUIRED;
             case NOT_FOUND:
                 return HttpStatus.NOT_FOUND;
             case CONFLICT:
