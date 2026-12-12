@@ -92,6 +92,33 @@ class EudiPidBindingIntegrationTest {
                         .content(issuerBody))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.issuerId").value("tr-nvi-eudi-pid"));
+        // Update issuer & list issuers + reject invalid LoA
+        mockMvc.perform(post("/v1/identity/eudi/issuers")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "ADMIN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(issuerBody))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/v1/identity/eudi/issuers").header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(post("/v1/identity/eudi/issuers")
+                        .header("X-Tenant-Id", tenant).header("X-Principal-Role", "DPO")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "issuerId", "bad", "displayName", "Bad",
+                                "publicJwkJson", issuerKey.toPublicJWK().toJSONString(),
+                                "assuranceLevel", "LOW"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("ASSURANCE_INVALID"));
+        mockMvc.perform(post("/v1/identity/eudi/bindings")
+                        .header("X-Tenant-Id", tenant).header("Idempotency-Key", "idem-pii-email")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "driver@example.com", "emaid", emaid,
+                                "sdJwtPresentation", "p", "nonce", "n"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("RAW_PII_FORBIDDEN"));
 
         // 2. Valid EUDI SD-JWT binds identity under EIDAS_2_ARF_PID_ONBOARDING with zero ConsentGrants
         String nonce = "nonce-it-1";
@@ -149,22 +176,36 @@ class EudiPidBindingIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
 
-        // 3. Invalid/spoofed audience persists REJECTED binding + EudiPidRejected outbox event
+        // 3. Invalid/spoofed audience persists REJECTED binding + replays cached rejection idempotently
         String badPres = buildSdJwt(issuerKey, holderKey, "tr-nvi-eudi-pid",
                 "https://spoofed.example", "nonce-bad", "SensitiveName", "1985-01-01");
+        String badBody = objectMapper.writeValueAsString(Map.of(
+                "driverRef", driver, "emaid", "TR-EVP-C00038-2",
+                "sdJwtPresentation", badPres, "nonce", "nonce-bad",
+                "mandateId", mandateId.toString()));
         mockMvc.perform(post("/v1/identity/eudi/bindings")
                         .header("X-Tenant-Id", tenant)
                         .header("Idempotency-Key", "idem-eudi-bad")
                         .header("traceparent", traceparent)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "driverRef", driver, "emaid", "TR-EVP-C00038-2",
-                                "sdJwtPresentation", badPres, "nonce", "nonce-bad",
-                                "mandateId", mandateId.toString()))))
+                        .content(badBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("EUDI_KB_JWT_AUDIENCE_INVALID"));
+        mockMvc.perform(post("/v1/identity/eudi/bindings")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-eudi-bad")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(badBody))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("EUDI_KB_JWT_AUDIENCE_INVALID"));
 
-        // 4. Get, list, IDOR GET, and revoke binding
+        // 4. Get, list, IDOR GET, and idempotent revoke binding
+        mockMvc.perform(get("/v1/identity/eudi/bindings/" + bindingId)
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", driver))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.bindingId").value(bindingId));
         mockMvc.perform(get("/v1/identity/eudi/bindings/" + bindingId)
                         .header("X-Tenant-Id", tenant)
                         .header("X-Principal-Role", "DRIVER")
@@ -182,6 +223,12 @@ class EudiPidBindingIntegrationTest {
                         .header("traceparent", traceparent)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"wallet_lost\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVOKED"));
+        mockMvc.perform(post("/v1/identity/eudi/bindings/" + bindingId + "/revoke")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REVOKED"));
 

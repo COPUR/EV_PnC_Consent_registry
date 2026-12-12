@@ -93,6 +93,36 @@ class EudiSdJwtPidVerifierTest {
                         com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
                         i, "NVI", trustedJwkJson, issuerThumbprint, "HIGH", true, now))))
                 .isInstanceOf(DomainException.class);
+
+        // Reject expired, untrusted issuer, wrong nonce, malformed presentation, invalid JWK
+        java.util.function.Function<String, java.util.Optional<TrustedPidIssuer>> validLookup =
+                i -> "tr-nvi-eudi-pid".equals(i)
+                        ? java.util.Optional.of(new TrustedPidIssuer(
+                                com.evpnc.consent.registry.tenancy.TenantId.of("tr-01"),
+                                i, "NVI", trustedJwkJson, issuerThumbprint, "HIGH", true, now))
+                        : java.util.Optional.empty();
+        String expiredPres = buildSdJwtPresentation(
+                issuerKey, holderKey, "tr-nvi-eudi-pid", AUDIENCE, nonce, now.minusSeconds(120));
+        assertThatThrownBy(() -> verifier.verify(expiredPres, nonce, validLookup))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_PID_EXPIRED");
+        assertThatThrownBy(() -> verifier.verify(presentation, "wrong-nonce", validLookup))
+                .isInstanceOf(DomainException.class)
+                .extracting("errorCode").isEqualTo("EUDI_KB_JWT_NONCE_INVALID");
+        String unknownIssPres = buildSdJwtPresentation(
+                issuerKey, holderKey, "unknown-issuer", AUDIENCE, nonce, now.plusSeconds(600));
+        assertThatThrownBy(() -> verifier.verify(unknownIssPres, nonce, validLookup))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_ISSUER_UNTRUSTED");
+        assertThatThrownBy(() -> verifier.verify("not-an-sd-jwt", nonce, validLookup))
+                .isInstanceOf(DomainException.class)
+                .extracting("errorCode").isEqualTo("EUDI_PRESENTATION_MALFORMED");
+        assertThatThrownBy(() -> verifier.verify("", nonce, validLookup))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_PRESENTATION_MISSING");
+        assertThatThrownBy(() -> verifier.verify(presentation, "", validLookup))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_NONCE_MISSING");
+        assertThatThrownBy(() -> NimbusSdJwtPidVerifier.computeJwkThumbprint(issuerKey.toJSONString()))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_JWK_INVALID");
+        assertThatThrownBy(() -> NimbusSdJwtPidVerifier.computeJwkThumbprint("bad-json"))
+                .isInstanceOf(DomainException.class).extracting("errorCode").isEqualTo("EUDI_JWK_INVALID");
     }
 
     private String buildSdJwtPresentation(ECKey issuerKey, ECKey holderKey, String issuerId,
