@@ -39,18 +39,17 @@ export interface ClientSessionContext {
 }
 
 function nonZeroHex(byteLength: number): string {
+  if (typeof globalThis.crypto === "undefined" || typeof globalThis.crypto.getRandomValues !== "function") {
+    throw new Error("Secure Web Crypto API (crypto.getRandomValues) is required");
+  }
   const bytes = new Uint8Array(byteLength);
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.getRandomValues === "function") {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = ((i * 37 + 19) % 255) + 1;
+    if (!bytes.every((b) => b === 0)) {
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
     }
   }
-  if (bytes.every((b) => b === 0)) {
-    bytes[bytes.length - 1] = 1;
-  }
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  throw new Error("Failed to generate non-zero cryptographic random bytes");
 }
 
 export function buildTraceparent(): string {
