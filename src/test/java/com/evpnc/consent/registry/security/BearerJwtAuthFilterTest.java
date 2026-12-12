@@ -137,6 +137,13 @@ class BearerJwtAuthFilterTest {
         }
         assertThat(jwksRequests.get()).isEqualTo(1);
         assertStatus(filter, req("Bearer " + sign(rotatedKey, baseClaims().build())), 401);
+
+        JWTClaimsSet scopelessClaims = new JWTClaimsSet.Builder()
+                .subject("operator").issuer(ISSUER).audience(AUDIENCE)
+                .issueTime(Date.from(now)).notBeforeTime(Date.from(now.minusSeconds(10)))
+                .expirationTime(Date.from(now.plusSeconds(600)))
+                .claim("tenant_id", "tr-evpnc-emsp-01").build();
+        assertStatus(filter, req("Bearer " + sign(rsaKey, scopelessClaims)), 403);
     }
 
     private BearerJwtAuthFilter newFilter(boolean enabled, String uri) {
@@ -151,7 +158,9 @@ class BearerJwtAuthFilterTest {
         Instant now = fixedClock.instant();
         return new JWTClaimsSet.Builder().subject("operator").issuer(ISSUER).audience(AUDIENCE)
                 .issueTime(Date.from(now)).notBeforeTime(Date.from(now.minusSeconds(10)))
-                .expirationTime(Date.from(now.plusSeconds(600))).claim("tenant_id", "tr-evpnc-emsp-01");
+                .expirationTime(Date.from(now.plusSeconds(600)))
+                .claim("tenant_id", "tr-evpnc-emsp-01")
+                .claim("scope", "ev:consent:read");
     }
 
     private static String sign(RSAKey key, JWTClaimsSet claims) throws Exception {

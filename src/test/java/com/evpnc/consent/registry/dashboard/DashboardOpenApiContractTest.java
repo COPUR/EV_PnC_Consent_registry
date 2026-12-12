@@ -2,8 +2,13 @@ package com.evpnc.consent.registry.dashboard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.evpnc.consent.registry.dashboard.web.DashboardController;
+import com.evpnc.consent.registry.dashboard.web.DriverWalletCapsController;
+import com.evpnc.consent.registry.dashboard.web.MetricsController;
+import com.evpnc.consent.registry.dashboard.web.TelemetryFreshnessController;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -19,6 +24,27 @@ class DashboardOpenApiContractTest {
     @Test
     @SuppressWarnings("unchecked")
     void openApiManifestArchitectureAndMigrationMatchStrictStandards() throws Exception {
+        for (Class<?> controller : List.of(
+                MetricsController.class,
+                DashboardController.class,
+                TelemetryFreshnessController.class,
+                DriverWalletCapsController.class)) {
+            boolean returnsMap = Arrays.stream(controller.getDeclaredMethods())
+                    .anyMatch(m -> m.getGenericReturnType().getTypeName().contains("java.util.Map"));
+            assertThat(returnsMap)
+                    .as("Controller %s must not return Map", controller.getSimpleName())
+                    .isFalse();
+        }
+
+        String headersFilterSource = Files.readString(Path.of(
+                "src/main/java/com/evpnc/consent/registry/dashboard/"
+                        + "infrastructure/DashboardSecurityHeadersFilter.java"));
+        assertThat(headersFilterSource)
+                .contains("STRICT_CSP")
+                .contains("default-src 'none'")
+                .contains("X-Frame-Options")
+                .contains("Referrer-Policy");
+
         // Hexagonal DAG check: application layer must never import dashboard.web or dashboard.infrastructure
         Path appDir = Path.of("src/main/java/com/evpnc/consent/registry/dashboard/application");
         try (Stream<Path> files = Files.list(appDir)) {
