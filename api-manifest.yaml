@@ -1,0 +1,58 @@
+apiVersion: asp.evpnc.internal/v1
+kind: ServiceCatalogManifest
+metadata:
+  serviceId: ev-pnc-consent-registry
+  displayName: EV PnC Consent Registry, Operational Telemetry & Dashboard Service
+  family: EVPNC
+  boundedContext: EV_PnC_Consent_registry
+  owner: CON Consent Squad
+  status: candidate
+  cards:
+    - CON-37
+    - CON-38
+    - CON-40
+    - CON-41
+  externalRegistration:
+    targetRepo: COPUR/Api-Souq-Plus
+    mode: in-repo-manifest
+    registeredExternally: false
+    autoPush: false
+spec:
+  useCases:
+    - EV-J1
+    - EV-J2
+    - EV-J3
+    - EV-J4
+  kpis:
+    - id: EV-KPI-01
+      owner: business-architect
+      source: /api/v1/dashboard/summary
+    - id: EV-KPI-02
+      owner: business-architect
+      source: /api/v1/dashboard/summary
+    - id: EV-KPI-03
+      owner: business-architect
+      source: /api/v1/dashboard/summary
+    - id: EV-KPI-04
+      owner: business-architect
+      source: /api/v1/telemetry/chargers/freshness
+    - id: EV-KPI-05
+      owner: business-architect
+      source: /api/v1/dashboard/summary
+  telemetry:
+    healthEndpoint: /actuator/health
+    metricsEndpoint: /api/v1/metrics
+  privacyConstraints:
+    adr: ADR-0013
+    dataClass: pseudonymous
+    tenantField: tenant_id
+    redisPubSubAllowed: false
+    zeroMapResponsesInControllers: true
+    bearerJwtRbacEnforced: true
+    publishingEnabledDefault: false
+  contracts:
+    openapi:
+      version: "3.1.0"
+      jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema"
+      path: openapi/ev-dashboard-v1.yaml
+      securitySchemes: [bearerJwt]

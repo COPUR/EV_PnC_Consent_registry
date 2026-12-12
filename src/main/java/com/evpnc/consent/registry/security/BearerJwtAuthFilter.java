@@ -45,6 +45,7 @@ import tools.jackson.databind.ObjectMapper;
 @Order(Ordered.HIGHEST_PRECEDENCE + 20)
 public class BearerJwtAuthFilter extends OncePerRequestFilter {
 
+    public static final String ATTR_VERIFIED_CLAIMS = BearerJwtAuthFilter.class.getName() + ".VERIFIED_CLAIMS";
     private static final long JWKS_TTL_SECONDS = 300L;
     private static final long JWKS_REFRESH_COOLDOWN_SECONDS = 10L;
 
@@ -132,6 +133,7 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
                     "Token tenant_id does not match X-Tenant-Id header");
             return;
         }
+        req.setAttribute(ATTR_VERIFIED_CLAIMS, claims);
         chain.doFilter(req, res);
     }
 

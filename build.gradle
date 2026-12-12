@@ -60,3 +60,9 @@ tasks.named('jacocoTestCoverageVerification') {
 	violationRules { rule { limit { counter = 'LINE'; value = 'COVEREDRATIO'; minimum = 0.85 } } }
 }
 tasks.named('check') { dependsOn tasks.named('jacocoTestCoverageVerification') }
+tasks.register('bootE2eRun', JavaExec) {
+	group = 'verification'
+	description = 'Starts RegistryApplication with testRuntimeClasspath for local UI E2E verification.'
+	classpath = sourceSets.main.runtimeClasspath + configurations.testRuntimeClasspath
+	mainClass = 'com.evpnc.consent.registry.RegistryApplication'
+}

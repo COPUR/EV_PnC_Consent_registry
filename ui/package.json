@@ -1,0 +1,19 @@
+{
+  "name": "ev-pnc-consent-dashboard-ui",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Typed OpenAPI 3.1 client and Playwright/axe WCAG 2.2 AA verification harness for CON-41 EV PnC Dashboard",
+  "scripts": {
+    "generate:api": "openapi-typescript ../openapi/ev-dashboard-v1.yaml -o src/generated/openapi.d.ts",
+    "typecheck": "tsc --noEmit",
+    "build:assets": "node scripts/build-assets.mjs",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

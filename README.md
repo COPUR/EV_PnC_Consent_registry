@@ -58,6 +58,31 @@ Modular monolith core implemented with Spring Data JDBC + PostgreSQL tenant-scop
 - `mandate`: EV-J family-local autonomous agent mandates, per-vehicle/day/month spend caps, counterparty allow-lists, per-agent kill switches, and guarded MCP tool server ([`openapi/ev-mandate-mcp-v1.yaml`](openapi/ev-mandate-mcp-v1.yaml): `/v1/mandates`, `/v1/agents/{agentId}/kill-switch`, `/v1/mcp/tools`, `/v1/mcp/tools/{toolName}/invoke`).
 - `dataact`: EV-13 EU Data Act third-party connected-vehicle & charging data sharing under consent and mandatory human confirmation ([`openapi/ev-data-act-sharing-v1.yaml`](openapi/ev-data-act-sharing-v1.yaml), [`asyncapi/ev-data-act-events-v1.yaml`](asyncapi/ev-data-act-events-v1.yaml): `/v1/data-act/shares`, `/{shareId}/confirm`, `/{shareId}/access`, `/{shareId}/revoke`, CloudEvents topic `ev.consent.data-act-share-changed.v1`, Api-Souq-Plus catalog alignment).
 - `eudi`: EV-14 EUDI Wallet PID identity binding (`ES256`/`RS256` SD-JWT + `kb+jwt`, non-consent legal basis `EIDAS_2_ARF_PID_ONBOARDING`, zero PII persisted, [`openapi/ev-eudi-pid-v1.yaml`](openapi/ev-eudi-pid-v1.yaml), [`asyncapi/ev-eudi-pid-events-v1.yaml`](asyncapi/ev-eudi-pid-events-v1.yaml): `/v1/identity/eudi/issuers`, `/v1/identity/eudi/bindings`, `/{bindingId}/revoke`, topic `ev.consent.eudi-pid-changed.v1`).
+- `dashboard` & responsive UI (`CON-41`): operational `HealthStrip` + `P1-23` test health tile, Business KPIs (`EV-KPI-01..05`), charger freshness (`<=300s`), driver wallet spend caps, and typed OpenAPI 3.1 web console (`/`, `/api/v1/metrics`, `/api/v1/dashboard/summary`, `/api/v1/telemetry/chargers/freshness`, `/api/v1/driver/wallet-caps/{walletId}`, [`openapi/ev-dashboard-v1.yaml`](openapi/ev-dashboard-v1.yaml), [`api-manifest.yaml`](api-manifest.yaml)).
+
+## BDAT Architecture & Point of View (PoV)
+
+### Business Architecture
+- **EV-KPI-01 (`business-architect`):** Active PnC contracts, consent grants, live EU Data Act consents (`CON-37`) & EUDI PID bindings (`CON-38`) plus `<= 5s` revocation propagation rate (`GET /api/v1/grants`, `GET /api/v1/dashboard/summary`).
+- **EV-KPI-02 (`business-architect`):** Plug & Charge authorisation success rate across PDP decisions (`POST /api/v1/decisions/evaluate`, `GET /api/v1/dashboard/summary`).
+- **EV-KPI-03 (`business-architect`):** Charging sessions & validated CDR reconciliation (`GET /api/v1/dashboard/summary`).
+- **EV-KPI-04 (`business-architect`):** Fleet EVSE charger heartbeat freshness (`<= 300s`, target `>= 97.0%`, `GET /api/v1/telemetry/chargers/freshness`).
+- **EV-KPI-05 (`business-architect`):** Invoice accuracy (`>= 99.9%`) and opt-in-gated loyalty redemption throughput (`GET /api/v1/dashboard/summary`).
+
+### Data Architecture
+- Strict `X-Tenant-Id` + verified JWT `tenant_id` partitioning across Spring Data JDBC tenant schemas (`GrantRepository`, `DecisionAuditRepository`, `PropagationRepository`, `RightsRepository`, `JdbcDataActShareRepository`, `JdbcEudiIdentityRepository`) and synchronized tenant-scoped driver wallet spend-cap state with deterministic `Idempotency-Key` replay protection.
+- OpenAPI 3.1.0 (`jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema`, zero `nullable: true`, `additionalProperties: false` on all objects) with pseudonymous `driverRef` identifiers only (`ADR-0013`).
+
+### Application Architecture
+- `DashboardReadModelService` aggregates live tenant repository counts alongside dry-run EV PnC projections (`registry.dashboard.dry-run-seed`), while `DriverWalletCapsController`, `DashboardController`, `TelemetryFreshnessController`, and `MetricsController` expose strictly typed Java record payloads (`zeroMapResponsesInControllers: true`).
+- Responsive `360px–1440px` DOM-safe TypeScript console (`ui/src/client.ts`, `ui/src/app.ts`) generated directly from `openapi/ev-dashboard-v1.yaml` via `openapi-typescript`, implementing the shared `tokens.css` dark/light design system and HITL `REVOKE` confirmation drawer.
+
+### Technology Architecture
+- Java 26, Spring Boot `4.1.2`, RS256 `BearerJwtAuthFilter` (deriving `sub`/`tenant_id`/`principal_role` from verified JWT claims), `DashboardSecurityHeadersFilter` (`'unsafe-inline'`-free CSP, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`), Checkstyle `10.26.1` (`maxWarnings = 0`), JaCoCo `0.8.16` (`>= 85%` LINE coverage), Redocly OpenAPI 3.1 lint, and Playwright + `@axe-core/playwright` WCAG 2.2 AA verification across `360/768/1280/1440px`.
+
+### Point of View (PoV)
+- **Driver:** Reviews active grants, inspects downloadable ISO/IEC TS 27560 signed receipts, sets Plug & Charge spend caps, and executes fail-closed HITL revocation on `360px` mobile screens (`>= 44x44px` touch targets).
+- **Operator:** Monitors `HealthStrip` operational telemetry + `P1-23` CI test health, `EV-KPI-01..05` business targets, EVSE freshness alerts, and dispatches pending hub revocation tasks from desktop (`768px–1440px`) views with `DRY-RUN` / `PUBLISHING OFF` safety guardrails active by default.
 
 ## License
 
