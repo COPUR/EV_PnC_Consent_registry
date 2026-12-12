@@ -329,6 +329,21 @@ async function optionalOperatorCall(fn) {
         throw err;
     }
 }
+async function optionalWalletCapsCall(walletId) {
+    try {
+        return await client.getDriverWalletCaps(walletId);
+    }
+    catch (err) {
+        if (err instanceof client_js_1.ApiClientError && (err.status === 403 || err.status === 404)) {
+            return undefined;
+        }
+        throw err;
+    }
+}
+function renderMissingWalletCaps(walletId) {
+    byId("wallet-caps-status").textContent =
+        `No spend-cap profile saved yet for ${walletId} — enter limits and click Save Spend Caps.`;
+}
 async function refreshAllData() {
     hideAlert();
     const health = await client.getHealth();
@@ -341,7 +356,7 @@ async function refreshAllData() {
         optionalOperatorCall(() => client.getOperationalMetrics()),
         client.getDashboardSummary(),
         optionalOperatorCall(() => client.getChargerFreshness()),
-        optionalOperatorCall(() => client.getDriverWalletCaps(walletId)),
+        optionalWalletCapsCall(walletId),
         client.listGrants(),
         optionalOperatorCall(() => client.listPropagationTasks()),
     ]);
@@ -357,6 +372,9 @@ async function refreshAllData() {
     renderKpiCards(summary);
     if (walletCaps) {
         renderWalletCaps(walletCaps);
+    }
+    else {
+        renderMissingWalletCaps(walletId);
     }
     renderGrants(grants);
     renderSessions(summary);
@@ -434,8 +452,13 @@ function initializeUi() {
         }
         const walletId = ev.target.value;
         try {
-            const caps = await client.getDriverWalletCaps(walletId);
-            renderWalletCaps(caps);
+            const caps = await optionalWalletCapsCall(walletId);
+            if (caps) {
+                renderWalletCaps(caps);
+            }
+            else {
+                renderMissingWalletCaps(walletId);
+            }
         }
         catch (err) {
             const msg = err instanceof client_js_1.ApiClientError ? `${err.code}: ${err.detail}` : String(err);
