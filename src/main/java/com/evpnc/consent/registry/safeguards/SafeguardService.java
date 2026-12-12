@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -37,6 +39,7 @@ public class SafeguardService {
     private final ObjectMapper objectMapper;
     private final String safeguardChangedTopic;
     private final int outboxMaxAttempts;
+    private final ConcurrentMap<String, Object> hubLocks = new ConcurrentHashMap<>();
 
     public SafeguardService(
             SafeguardRepository safeguardRepository,
@@ -73,44 +76,57 @@ public class SafeguardService {
     public SafeguardRecord registerSafeguard(RegisterSafeguardCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         RoamingHub hub = catalogueService.requireActiveHub(command.tenantId(), command.hubId());
-        Instant now = clock.instant();
-        Instant signedAt = command.signedAt() != null ? command.signedAt() : now;
-        Instant effectiveFrom = command.effectiveFrom() != null ? command.effectiveFrom() : signedAt;
-        SafeguardStatus status = command.status() != null ? command.status() : SafeguardStatus.ACTIVE;
-        String jurisdiction = command.jurisdictionCountry() != null && !command.jurisdictionCountry().isBlank()
-                ? command.jurisdictionCountry()
-                : hub.jurisdictionCountry();
+        Object lock = hubLocks.computeIfAbsent(
+                command.tenantId().value().toLowerCase(Locale.ROOT) + ":" + hub.hubId(),
+                ignored -> new Object());
+        synchronized (lock) {
+            Instant now = clock.instant();
+            Instant signedAt = command.signedAt() != null ? command.signedAt() : now;
+            Instant effectiveFrom = command.effectiveFrom() != null ? command.effectiveFrom() : signedAt;
+            SafeguardStatus status = command.status() != null ? command.status() : SafeguardStatus.ACTIVE;
+            String jurisdiction = command.jurisdictionCountry() != null && !command.jurisdictionCountry().isBlank()
+                    ? command.jurisdictionCountry()
+                    : hub.jurisdictionCountry();
 
-        UUID safeguardId = safeguardRepository.findByTenantAndHub(command.tenantId(), hub.hubId())
-                .map(SafeguardRecord::safeguardId)
-                .orElseGet(UUID::randomUUID);
+            Optional<SafeguardRecord> existing = safeguardRepository.findByTenantAndHub(
+                    command.tenantId(), hub.hubId());
+            UUID safeguardId = existing.map(SafeguardRecord::safeguardId).orElseGet(UUID::randomUUID);
+            int nextVersion = existing.map(rec -> rec.version() + 1).orElse(1);
 
-        SafeguardRecord record = new SafeguardRecord(
-                safeguardId,
-                command.tenantId(),
-                hub.hubId(),
-                jurisdiction,
-                command.mechanism(),
-                command.contractReference(),
-                status,
-                signedAt,
-                command.kvkkNotifiedAt(),
-                effectiveFrom,
-                command.expiresAt(),
-                now);
-        SafeguardRecord saved = safeguardRepository.save(record);
-        enqueueSafeguardChanged(saved, "SafeguardRegistered");
-        return saved;
+            SafeguardRecord record = new SafeguardRecord(
+                    safeguardId,
+                    command.tenantId(),
+                    hub.hubId(),
+                    jurisdiction,
+                    command.mechanism(),
+                    command.contractReference(),
+                    status,
+                    signedAt,
+                    command.kvkkNotifiedAt(),
+                    effectiveFrom,
+                    command.expiresAt(),
+                    now,
+                    nextVersion);
+            SafeguardRecord saved = safeguardRepository.save(record);
+            enqueueSafeguardChanged(saved, "SafeguardRegistered");
+            return saved;
+        }
     }
 
     public SafeguardRecord revokeSafeguard(TenantId tenantId, String hubId) {
-        SafeguardRecord existing = requireForHub(tenantId, hubId);
-        if (existing.status() == SafeguardStatus.REVOKED) {
-            return existing;
+        String normalizedHub = hubId == null ? "" : hubId.trim().toLowerCase(Locale.ROOT);
+        Object lock = hubLocks.computeIfAbsent(
+                tenantId.value().toLowerCase(Locale.ROOT) + ":" + normalizedHub,
+                ignored -> new Object());
+        synchronized (lock) {
+            SafeguardRecord existing = requireForHub(tenantId, hubId);
+            if (existing.status() == SafeguardStatus.REVOKED) {
+                return existing;
+            }
+            SafeguardRecord saved = safeguardRepository.save(existing.revoke(clock.instant()));
+            enqueueSafeguardChanged(saved, "SafeguardRevoked");
+            return saved;
         }
-        SafeguardRecord saved = safeguardRepository.save(existing.revoke(clock.instant()));
-        enqueueSafeguardChanged(saved, "SafeguardRevoked");
-        return saved;
     }
 
     private void enqueueSafeguardChanged(SafeguardRecord saved, String eventType) {
@@ -118,22 +134,24 @@ public class SafeguardService {
             return;
         }
         String tenantValue = saved.tenantId().value();
-        long version = Math.max(1L, saved.updatedAt().toEpochMilli());
+        String wireStatus = saved.status() == SafeguardStatus.PENDING
+                ? "PENDING_NOTIFICATION"
+                : saved.status().name();
         UUID eventId = DeterministicEventId.forSafeguardChanged(
-                tenantValue, saved.safeguardId(), saved.status().name(), saved.updatedAt());
+                tenantValue, saved.safeguardId(), saved.version(), wireStatus);
         Map<String, Object> payload = OutboxSupport.orderedMap(
                 "eventId", eventId, "eventType", eventType, "eventVersion", 1,
                 "occurredAt", saved.updatedAt(), "tenantId", tenantValue,
-                "safeguardId", saved.safeguardId(), "version", version,
+                "safeguardId", saved.safeguardId(), "version", saved.version(),
                 "hubId", saved.hubId(), "destinationCountry", saved.jurisdictionCountry(),
-                "mechanism", saved.mechanism().name(), "status", saved.status().name(),
+                "mechanism", saved.mechanism().name(), "status", wireStatus,
                 "boardNotificationRef", saved.contractReference(),
                 "effectiveFrom", saved.effectiveFrom(), "expiresAt", saved.expiresAt(),
                 "updatedAt", saved.updatedAt());
         String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + saved.hubId();
         String corr = OutboxSupport.currentRequestCorrelationId(saved.safeguardId().toString());
         OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_SAFEGUARD,
-                saved.safeguardId(), version, null, eventId, eventType,
+                saved.safeguardId(), saved.version(), null, eventId, eventType,
                 safeguardChangedTopic, key, payload, corr, null, outboxMaxAttempts, saved.updatedAt());
     }
 

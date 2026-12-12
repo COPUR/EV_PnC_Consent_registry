@@ -219,9 +219,12 @@ public class KafkaOutboxPublisher implements OutboxPublisher, AutoCloseable {
                 log.debug("Ignoring headers_json for {}: {}", event.eventId(), ex.getMessage());
             }
         }
+        UUID mandateGrantId = OutboxSupport.AGGREGATE_CONSENT_GRANT.equals(event.aggregateType())
+                ? event.aggregateId()
+                : null;
         OutboxSupport.applyDefaultCloudEventHeaders(map, event.eventId(), event.topic(), event.createdAt(),
                 event.aggregateId(), OutboxSupport.resolveOrGenerateTraceparent(event.traceparent()),
-                event.correlationId(), event.aggregateId(), event.tenantId(), false);
+                event.correlationId(), mandateGrantId, event.tenantId(), false);
         map.put("outbox_sequence_no", Long.toString(event.sequenceNo()));
         List<Header> out = new ArrayList<>(map.size());
         map.forEach((k, v) -> out.add(new RecordHeader(k, v.getBytes(StandardCharsets.UTF_8))));

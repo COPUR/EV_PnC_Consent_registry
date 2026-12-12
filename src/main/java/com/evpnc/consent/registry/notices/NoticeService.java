@@ -205,7 +205,9 @@ public class NoticeService {
             for (ConsentNotice existing : existingForPurpose) {
                 if (existing.language().equals(normalizedLanguage)
                         && existing.status() == NoticeStatus.ACTIVE) {
-                    noticeRepository.save(existing.withStatus(NoticeStatus.SUPERSEDED, now));
+                    ConsentNotice superseded = noticeRepository.save(
+                            existing.withStatus(NoticeStatus.SUPERSEDED, now));
+                    enqueueNoticePublished(superseded, "NoticeSuperseded", 2L);
                 }
             }
 

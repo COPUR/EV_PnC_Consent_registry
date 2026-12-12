@@ -4,7 +4,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
@@ -50,14 +49,15 @@ public final class DeterministicEventId {
                 + req(eventType, "eventType").toUpperCase(Locale.ROOT));
     }
 
-    public static UUID forSafeguardChanged(String tenantId, UUID safeguardId, String status, Instant updatedAt) {
+    public static UUID forSafeguardChanged(String tenantId, UUID safeguardId, int version, String status) {
         Objects.requireNonNull(safeguardId, "safeguardId must not be null");
-        Objects.requireNonNull(updatedAt, "updatedAt must not be null");
+        if (version < 1) {
+            throw new IllegalArgumentException("version must be >= 1");
+        }
         return fromCanonical("ev.consent.safeguard-changed.v1|"
                 + req(tenantId, "tenantId").toLowerCase(Locale.ROOT) + "|"
-                + safeguardId.toString().toLowerCase(Locale.ROOT) + "|"
-                + req(status, "status").toUpperCase(Locale.ROOT) + "|"
-                + updatedAt.toEpochMilli());
+                + safeguardId.toString().toLowerCase(Locale.ROOT) + "|" + version + "|"
+                + req(status, "status").toUpperCase(Locale.ROOT));
     }
 
     public static UUID forNoticePublished(String tenantId, UUID noticeId, String noticeVersion, String status) {
