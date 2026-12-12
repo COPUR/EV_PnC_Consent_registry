@@ -22,11 +22,13 @@ public record AgentMandate(
     public AgentMandate {
         Objects.requireNonNull(mandateId, "mandateId must not be null");
         Objects.requireNonNull(tenantId, "tenantId must not be null");
-        agentId = requireText(agentId, "AGENT_ID_MISSING", "agentId must not be blank");
-        driverRef = requireText(driverRef, "DRIVER_REF_MISSING", "driverRef must not be blank");
-        vehicleId = requireText(vehicleId, "VEHICLE_ID_MISSING", "vehicleId must not be blank");
+        agentId = requireBounded(agentId, 128, "AGENT_ID_MISSING", "agentId must be 1..128 chars");
+        driverRef = requireBounded(driverRef, 255, "DRIVER_REF_MISSING", "driverRef must be 1..255 chars");
+        vehicleId = requireBounded(vehicleId, 128, "VEHICLE_ID_MISSING", "vehicleId must be 1..128 chars");
         Objects.requireNonNull(status, "status must not be null");
-        if (scopes == null || scopes.isEmpty()) {
+        scopes = scopes == null ? Set.of() : scopes.stream().filter(s -> s != null && !s.isBlank())
+                .map(s -> s.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
+        if (scopes.isEmpty()) {
             throw new DomainException(ErrorKind.BAD_REQUEST, "MANDATE_SCOPES_MISSING", "scopes must not be empty");
         }
         if (perTxCapMinor < 0 || dailyCapMinor < perTxCapMinor) {
@@ -37,18 +39,26 @@ public record AgentMandate(
             throw new DomainException(ErrorKind.BAD_REQUEST, "MANDATE_CAPS_INVALID",
                     "dailyCapMinor must be <= monthlyCapMinor");
         }
-        currency = requireText(currency, "CURRENCY_MISSING", "currency must not be blank").toUpperCase(Locale.ROOT);
-        if (allowedCounterparties == null || allowedCounterparties.isEmpty()) {
+        currency = requireBounded(currency, 8, "CURRENCY_MISSING", "currency must be 1..8 chars")
+                .toUpperCase(Locale.ROOT);
+        allowedCounterparties = allowedCounterparties == null ? Set.of()
+                : allowedCounterparties.stream().filter(c -> c != null && !c.isBlank())
+                        .map(c -> c.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
+        if (allowedCounterparties.isEmpty()) {
             throw new DomainException(ErrorKind.BAD_REQUEST, "COUNTERPARTIES_MISSING",
                     "allowedCounterparties must not be empty");
         }
         Objects.requireNonNull(expiresAt, "expiresAt must not be null");
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         Objects.requireNonNull(updatedAt, "updatedAt must not be null");
-        scopes = scopes.stream().filter(s -> s != null && !s.isBlank())
-                .map(s -> s.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
-        allowedCounterparties = allowedCounterparties.stream().filter(c -> c != null && !c.isBlank())
-                .map(c -> c.trim().toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private static String requireBounded(String value, int maxLen, String code, String message) {
+        String trimmed = requireText(value, code, message);
+        if (trimmed.length() > maxLen) {
+            throw new DomainException(ErrorKind.BAD_REQUEST, code, message);
+        }
+        return trimmed;
     }
 
     public MandateStatus effectiveStatusAt(Instant at) {

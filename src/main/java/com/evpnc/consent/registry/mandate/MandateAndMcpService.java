@@ -159,8 +159,9 @@ public class MandateAndMcpService {
             throw new DomainException(ErrorKind.BAD_REQUEST, "MANDATE_ID_MISSING", "mandateId must not be null");
         }
         String counterparty = cmd.counterpartyId() == null ? "" : cmd.counterpartyId().trim().toLowerCase(Locale.ROOT);
-        if (counterparty.isBlank()) {
-            throw new DomainException(ErrorKind.BAD_REQUEST, "COUNTERPARTY_MISSING", "counterpartyId required");
+        if (counterparty.isBlank() || counterparty.length() > 128) {
+            throw new DomainException(ErrorKind.BAD_REQUEST, "COUNTERPARTY_MISSING",
+                    "counterpartyId must be 1..128 chars");
         }
         if (cmd.amountMinor() < 0) {
             throw new DomainException(ErrorKind.BAD_REQUEST, "AMOUNT_INVALID", "amountMinor must be >= 0");
@@ -178,6 +179,10 @@ public class MandateAndMcpService {
 
         try {
             return repo.inMandateLock(tenantId, () -> {
+                Instant now = clock.instant();
+                AgentMandate mandate = repo.findMandate(tenantId, cmd.mandateId()).orElseThrow(
+                        () -> new DomainException(ErrorKind.NOT_FOUND, "MANDATE_NOT_FOUND", "Mandate not found"));
+                tenantScopeService.assertPrincipalCanActForDriver(principal, mandate.driverRef());
                 Optional<MandateIdempotencyEntity> idem = repo.findIdempotency(tenantId, scopedKey);
                 if (idem.isPresent()) {
                     if (!idem.get().fingerprint().equals(fp)) {
@@ -186,10 +191,6 @@ public class MandateAndMcpService {
                     }
                     return readResult(idem.get().responseJson()).asReplayed();
                 }
-                Instant now = clock.instant();
-                AgentMandate mandate = repo.findMandate(tenantId, cmd.mandateId()).orElseThrow(
-                        () -> new DomainException(ErrorKind.NOT_FOUND, "MANDATE_NOT_FOUND", "Mandate not found"));
-                tenantScopeService.assertPrincipalCanActForDriver(principal, mandate.driverRef());
                 denialMeta.capture(mandate, now);
 
                 if (repo.isKillSwitchEnabled(tenantId, mandate.agentId())) {
@@ -264,12 +265,14 @@ public class MandateAndMcpService {
 
     private void recordDenial(TenantId tenantId, DenialMeta meta, String toolName, String reasonCode,
             String counterparty, long amountMinor, boolean dryRun, String correlationId, String traceparent) {
-        UUID auditId = UUID.randomUUID();
-        repo.saveAudit(tenantId, new McpToolAuditRecord(auditId, meta.mandate.mandateId(), meta.mandate.agentId(),
-                toolName, McpToolDecisionOutcome.DENIED, reasonCode, meta.consentId, counterparty, amountMinor,
-                dryRun, traceparent, meta.now));
-        enqueueDecisionEvent(tenantId, meta.mandate, meta.consentId, toolName, counterparty, amountMinor,
-                "DENIED:" + reasonCode, auditId, "McpToolDenied", correlationId, traceparent, meta.now);
+        repo.inTenantTransaction(tenantId, () -> {
+            UUID auditId = UUID.randomUUID();
+            repo.saveAudit(tenantId, new McpToolAuditRecord(auditId, meta.mandate.mandateId(),
+                    meta.mandate.agentId(), toolName, McpToolDecisionOutcome.DENIED, reasonCode, meta.consentId,
+                    counterparty, amountMinor, dryRun, traceparent, meta.now));
+            enqueueDecisionEvent(tenantId, meta.mandate, meta.consentId, toolName, counterparty, amountMinor,
+                    "DENIED:" + reasonCode, auditId, "McpToolDenied", correlationId, traceparent, meta.now);
+        });
     }
 
     private void enqueueDecisionEvent(TenantId tenantId, AgentMandate mandate, UUID consentId, String toolName,

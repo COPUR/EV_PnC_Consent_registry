@@ -48,6 +48,10 @@ public class JdbcMandateRepository {
         return schemaExecutor.executeInTenantSchemaLocked(tenantId, "mandate", action);
     }
 
+    public void inTenantTransaction(TenantId tenantId, Runnable action) {
+        schemaExecutor.executeInTenantSchemaVoid(tenantId, action);
+    }
+
     public AgentMandate saveMandate(AgentMandate mandate) {
         return schemaExecutor.executeInTenantSchema(mandate.tenantId(), () -> {
             Optional<AgentMandateEntity> existing = mandateRepo.findById(mandate.mandateId());

@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS agent_kill_switches (
 );
 
 CREATE TABLE IF NOT EXISTS mandate_spend_ledger (
-    ledger_key VARCHAR(128) PRIMARY KEY,
+    ledger_key VARCHAR(255) PRIMARY KEY,
     mandate_id UUID NOT NULL,
     vehicle_id VARCHAR(128) NOT NULL,
     period_key VARCHAR(32) NOT NULL,

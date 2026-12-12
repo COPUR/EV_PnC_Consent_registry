@@ -88,6 +88,15 @@ class McpMandateIntegrationTest {
                         .header("X-Principal-Id", "drv_other"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+        mockMvc.perform(post("/v1/mcp/tools/ev.charging.preauthorize/invoke")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-idor-inv")
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_other")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invokeBody(mandateId, "hubject", 100L, false)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
 
         mockMvc.perform(post("/v1/mandates")
                         .header("X-Tenant-Id", tenant)
@@ -169,6 +178,17 @@ class McpMandateIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.replayed").value(true))
                 .andExpect(jsonPath("$.remainingDailyMinor").value(4000));
+
+        // IDOR replay check: another DRIVER supplying victim's Idempotency-Key & payload still gets 403
+        mockMvc.perform(post("/v1/mcp/tools/ev.charging.preauthorize/invoke")
+                        .header("X-Tenant-Id", tenant)
+                        .header("Idempotency-Key", "idem-inv-1")
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_other")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chargeBody))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
 
         // 4. Exceeding per-tx cap and daily cap fails closed (403)
         mockMvc.perform(post("/v1/mcp/tools/ev.charging.preauthorize/invoke")
