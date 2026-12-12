@@ -65,7 +65,7 @@ public class DashboardTelemetryTracker extends OncePerRequestFilter implements T
         long total = totalRequests.get();
         long failed = failedRequests.get();
         double availabilityPct = total == 0
-                ? 99.98d
+                ? 100.0d
                 : roundTwoDecimals(Math.max(0.0d, 100.0d * (total - failed) / (double) total));
         double errorRatePct = total == 0
                 ? 0.0d
