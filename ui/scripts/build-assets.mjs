@@ -44,13 +44,4 @@ const appBytes = transpileBrowserScript(
   null,
 );
 
-for (const [srcRel, destName] of [
-  ["styles/tokens.css", "tokens.css"],
-  ["styles/dashboard.css", "dashboard.css"],
-  ["index.html", "index.html"],
-  ["favicon.svg", "favicon.svg"],
-]) {
-  fs.copyFileSync(path.join(uiDir, "src", srcRel), path.join(staticDir, destName));
-}
-
 console.log(`Built static UI bundle in ${path.relative(repoRoot, staticDir)} (client.js=${clientBytes}B, app.js=${appBytes}B)`);

@@ -167,13 +167,12 @@ class DashboardOpenApiContractTest {
                 .isEqualTo(1);
 
         String appTs = Files.readString(Path.of("ui/src/app.ts"));
-        String indexHtml = Files.readString(Path.of("ui/src/index.html"));
         String staticClientJs = Files.readString(Path.of("src/main/resources/static/client.js"));
         String staticAppJs = Files.readString(Path.of("src/main/resources/static/app.js"));
         String staticIndexHtml = Files.readString(Path.of("src/main/resources/static/index.html"));
         String staticTokensCss = Files.readString(Path.of("src/main/resources/static/tokens.css"));
 
-        for (String uiAsset : List.of(appTs, staticAppJs, indexHtml, staticIndexHtml)) {
+        for (String uiAsset : List.of(appTs, staticAppJs, staticIndexHtml)) {
             assertThat(uiAsset)
                     .doesNotContain(".innerHTML")
                     .doesNotContain(".outerHTML")
@@ -183,11 +182,6 @@ class DashboardOpenApiContractTest {
         }
 
         assertThat(appTs).doesNotContain("fetch(");
-        assertThat(indexHtml)
-                .doesNotContain("style=\"")
-                .contains("id=\"grants-table-wrap\" tabindex=\"0\" role=\"region\"")
-                .contains("id=\"sessions-table-wrap\" tabindex=\"0\" role=\"region\"")
-                .contains("id=\"chargers-table-wrap\" tabindex=\"0\" role=\"region\"");
         assertThat(staticIndexHtml)
                 .doesNotContain("style=\"")
                 .contains("id=\"grants-table-wrap\" tabindex=\"0\" role=\"region\"")
