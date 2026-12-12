@@ -2,6 +2,7 @@ package com.evpnc.consent.registry.dashboard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -223,7 +224,12 @@ class DashboardAndUiIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
 
-        // 5. Public actuator health route emits strict 'unsafe-inline'-free CSP & headers without auth
+        // 5. Static UI & public actuator health routes emit strict 'unsafe-inline'-free CSP & headers without auth
+        assertSecurityHeaders(mockMvc.perform(head("/"))).andExpect(status().isOk());
+        assertSecurityHeaders(mockMvc.perform(get("/"))).andExpect(status().isOk());
+        assertSecurityHeaders(mockMvc.perform(get("/index.html"))).andExpect(status().isOk());
+        assertSecurityHeaders(mockMvc.perform(get("/app.js"))).andExpect(status().isOk());
+        assertSecurityHeaders(mockMvc.perform(get("/favicon.svg"))).andExpect(status().isOk());
         assertSecurityHeaders(mockMvc.perform(get("/actuator/health"))).andExpect(status().isOk());
     }
 
