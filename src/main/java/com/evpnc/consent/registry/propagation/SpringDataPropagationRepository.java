@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.propagation;
 
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -22,9 +23,17 @@ public interface SpringDataPropagationRepository extends ListCrudRepository<Prop
 
     List<PropagationTaskEntity> findAllByOrderByCreatedSequenceAsc();
 
-    List<PropagationTaskEntity> findByStatusInOrderByCreatedSequenceAsc(
+    List<PropagationTaskEntity> findAllByOrderByCreatedSequenceDesc(Pageable pageable);
+
+    List<PropagationTaskEntity> findByStatusInAndNextAttemptAtIsNullOrderByCreatedSequenceAsc(
             Collection<String> statuses, Pageable pageable);
 
-    List<PropagationTaskEntity> findByStatusInAndHubIdOrderByCreatedSequenceAsc(
+    List<PropagationTaskEntity> findByStatusInAndNextAttemptAtLessThanEqualOrderByCreatedSequenceAsc(
+            Collection<String> statuses, OffsetDateTime attemptAt, Pageable pageable);
+
+    List<PropagationTaskEntity> findByStatusInAndHubIdAndNextAttemptAtIsNullOrderByCreatedSequenceAsc(
             Collection<String> statuses, String hubId, Pageable pageable);
+
+    List<PropagationTaskEntity> findByStatusInAndHubIdAndNextAttemptAtLessThanEqualOrderByCreatedSequenceAsc(
+            Collection<String> statuses, String hubId, OffsetDateTime attemptAt, Pageable pageable);
 }

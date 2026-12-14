@@ -410,6 +410,56 @@ class PropagationServiceTest {
         assertThat(breachedSummary.meets99PctTarget()).isFalse();
     }
 
+    @Test
+    void dispatchDoesNotStarvePendingTasksBehindBackoffTasks() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-15T01:00:00Z"));
+        InMemoryPropagationRepository repo = new InMemoryPropagationRepository();
+        TenantScopeService scopeService = new TenantScopeService(new InMemoryTenantRepository(),
+                new TenantProperties(), clock);
+        TenantId tenantId = TenantId.of("tr-hol-01");
+        PrincipalContext servicePrincipal = new PrincipalContext(tenantId, "svc-hol", PrincipalRole.EMSP_SERVICE);
+        AtomicBoolean failHubject = new AtomicBoolean(true);
+
+        PropagationService holService = new PropagationService(
+                repo,
+                task -> ("hubject".equals(task.hubId()) && failHubject.get())
+                        ? PropagationDispatcher.DispatchResult.failure("temporary 503")
+                        : PropagationDispatcher.DispatchResult.success("ack-" + task.hubId()),
+                scopeService,
+                clock,
+                "",
+                900L,
+                3,
+                5000L,
+                Optional.empty(),
+                Optional.empty(),
+                "ev.consent.revocation-propagation.v1",
+                0,
+                true,
+                "pnc-pool",
+                2);
+
+        Instant t0 = clock.instant();
+        // 2 tasks put into backoff (nextAttemptAt = t0 + 5s)
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_b1", "hubject",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-b1"));
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_b2", "hubject",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-b2"));
+        PropagationService.DispatchSummary backoffRun = holService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(backoffRun.retryableFailureCount()).isEqualTo(2);
+
+        // Enqueue a fresh PENDING task while the first 2 are in backoff; batch=2 must still dispatch it
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_p3", "gireve",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-p3"));
+        PropagationService.DispatchSummary nextRun = holService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(nextRun.processedCount()).isEqualTo(1);
+        assertThat(nextRun.deliveredCount()).isEqualTo(1);
+        assertThat(nextRun.tasks().get(0).hubId()).isEqualTo("gireve");
+    }
+
     private static final class MutableClock extends Clock {
 
         private final AtomicReference<Instant> current;

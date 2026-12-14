@@ -3,8 +3,14 @@ package com.evpnc.consent.registry.propagation;
 import com.evpnc.consent.registry.persistence.JdbcTimeMapper;
 import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.tenancy.TenantId;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -120,15 +126,40 @@ public class JdbcPropagationRepository implements PropagationRepository {
     }
 
     @Override
-    public List<PropagationTask> findDispatchCandidates(TenantId tenantId, String hubId, int limit) {
+    public List<PropagationTask> findRecentByTenant(TenantId tenantId, int limit) {
         PageRequest page = PageRequest.of(0, Math.max(1, limit));
+        return schemaExecutor.executeInTenantSchema(
+                tenantId,
+                () -> repository.findAllByOrderByCreatedSequenceDesc(page).stream()
+                        .map(entity -> toDomain(tenantId, entity))
+                        .toList());
+    }
+
+    @Override
+    public List<PropagationTask> findDispatchCandidates(
+            TenantId tenantId, String hubId, Instant attemptAt, int limit) {
+        int safeLimit = Math.max(1, limit);
+        PageRequest page = PageRequest.of(0, safeLimit);
         String normalizedHub = (hubId == null || hubId.isBlank()) ? null : hubId.trim().toLowerCase(Locale.ROOT);
+        OffsetDateTime cutoff = JdbcTimeMapper.toOffsetDateTime(attemptAt);
         return schemaExecutor.executeInTenantSchema(tenantId, () -> {
-            List<PropagationTaskEntity> entities = normalizedHub == null
-                    ? repository.findByStatusInOrderByCreatedSequenceAsc(ACTIONABLE_STATUS_NAMES, page)
-                    : repository.findByStatusInAndHubIdOrderByCreatedSequenceAsc(
+            List<PropagationTaskEntity> unscheduled = normalizedHub == null
+                    ? repository.findByStatusInAndNextAttemptAtIsNullOrderByCreatedSequenceAsc(
+                            ACTIONABLE_STATUS_NAMES, page)
+                    : repository.findByStatusInAndHubIdAndNextAttemptAtIsNullOrderByCreatedSequenceAsc(
                             ACTIONABLE_STATUS_NAMES, normalizedHub, page);
-            return entities.stream()
+            List<PropagationTaskEntity> readyRetry = normalizedHub == null
+                    ? repository.findByStatusInAndNextAttemptAtLessThanEqualOrderByCreatedSequenceAsc(
+                            ACTIONABLE_STATUS_NAMES, cutoff, page)
+                    : repository.findByStatusInAndHubIdAndNextAttemptAtLessThanEqualOrderByCreatedSequenceAsc(
+                            ACTIONABLE_STATUS_NAMES, normalizedHub, cutoff, page);
+            Map<UUID, PropagationTaskEntity> merged = new LinkedHashMap<>();
+            unscheduled.forEach(e -> merged.put(e.taskId(), e));
+            readyRetry.forEach(e -> merged.putIfAbsent(e.taskId(), e));
+            List<PropagationTaskEntity> ordered = new ArrayList<>(merged.values());
+            ordered.sort(Comparator.comparingLong(PropagationTaskEntity::createdSequence));
+            return ordered.stream()
+                    .limit(safeLimit)
                     .map(entity -> toDomain(tenantId, entity))
                     .filter(PropagationTask::isActionable)
                     .toList();

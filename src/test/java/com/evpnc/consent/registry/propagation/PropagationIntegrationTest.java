@@ -8,14 +8,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.evpnc.consent.registry.safeguards.SafeguardMechanism;
 import com.evpnc.consent.registry.safeguards.SafeguardStatus;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -26,11 +34,54 @@ import tools.jackson.databind.ObjectMapper;
 @AutoConfigureMockMvc
 class PropagationIntegrationTest {
 
+    @TestConfiguration
+    static class QueryCountingConfig {
+        @Bean
+        static AtomicInteger propagationRepositoryCallCounter() {
+            return new AtomicInteger();
+        }
+
+        @Bean
+        static BeanPostProcessor propagationRepositoryCountingProxy(
+                AtomicInteger propagationRepositoryCallCounter) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                    if (bean instanceof PropagationRepository repo) {
+                        return Proxy.newProxyInstance(
+                                PropagationRepository.class.getClassLoader(),
+                                new Class<?>[] {PropagationRepository.class},
+                                (proxy, method, args) -> {
+                                    propagationRepositoryCallCounter.incrementAndGet();
+                                    return method.invoke(repo, args);
+                                });
+                    }
+                    return bean;
+                }
+            };
+        }
+    }
+
     @Autowired
     private MockMvc mockMvc;
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private AtomicInteger propagationRepositoryCallCounter;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Value("${registry.propagation.max-queries-per-dispatch:15}")
+    private int maxQueriesPerDispatch;
+
+    @Value("${registry.propagation.max-queries-per-sla-summary:2}")
+    private int maxQueriesPerSlaSummary;
+
+    @Value("${registry.propagation.max-sla-latency-ms:500}")
+    private long maxSlaLatencyMs;
 
     @Test
     void revokingGrantEnqueuesPendingTaskWith15MinuteSlaAndSupportsDispatchAndAck() throws Exception {
@@ -115,12 +166,17 @@ class PropagationIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2));
 
+        propagationRepositoryCallCounter.set(0);
         mockMvc.perform(post("/v1/propagation/dispatch")
                         .header("X-Tenant-Id", tenant))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.processedCount").value(2))
                 .andExpect(jsonPath("$.deliveredCount").value(2));
+        assertThat(propagationRepositoryCallCounter.get()).isLessThanOrEqualTo(maxQueriesPerDispatch);
+        assertThat(meterRegistry.find("evpnc.propagation.dispatch.attempts").counter()).isNotNull();
 
+        propagationRepositoryCallCounter.set(0);
+        long t0 = System.nanoTime();
         mockMvc.perform(get("/v1/propagation/sla-summary")
                         .header("X-Tenant-Id", tenant))
                 .andExpect(status().isOk())
@@ -129,6 +185,9 @@ class PropagationIntegrationTest {
                 .andExpect(jsonPath("$.withinSlaCount").value(2))
                 .andExpect(jsonPath("$.compliancePct").value(100.0))
                 .andExpect(jsonPath("$.meets99PctTarget").value(true));
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertThat(propagationRepositoryCallCounter.get()).isLessThanOrEqualTo(maxQueriesPerSlaSummary);
+        assertThat(elapsedMs).isLessThan(maxSlaLatencyMs);
 
         mockMvc.perform(get("/v1/propagation/sla-summary")
                         .header("X-Tenant-Id", tenant)

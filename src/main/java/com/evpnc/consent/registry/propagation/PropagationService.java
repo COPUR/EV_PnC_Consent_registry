@@ -42,6 +42,7 @@ public class PropagationService {
     private static final String DEFAULT_PROPAGATION_TOPIC = "ev.consent.revocation-propagation.v1";
     private static final String DEFAULT_PNC_POOL_HUB_ID = "pnc-pool";
     private static final int DEFAULT_MAX_DISPATCH_BATCH = 50;
+    private static final int DEFAULT_MAX_SLA_WINDOW = 1000;
     private static final double SLA_COMPLIANCE_TARGET_PCT = 99.0;
 
     private final PropagationRepository propagationRepository;
@@ -59,6 +60,7 @@ public class PropagationService {
     private final boolean pncPoolRemovalEnabled;
     private final String pncPoolHubId;
     private final int maxDispatchBatch;
+    private final int maxSlaWindow;
     private final MeterRegistry meterRegistry;
     private final Object[] taskLockStripes = createStripes(LOCK_STRIPES);
     private final ConcurrentMap<TenantId, Object> enqueueLocks = new ConcurrentHashMap<>();
@@ -91,7 +93,8 @@ public class PropagationService {
             String propagationTopic, int outboxMaxAttempts,
             boolean pncPoolRemovalEnabled, String pncPoolHubId, int maxDispatchBatch) {
         this(pr, d, ts, c, partners, slaSec, maxAtt, retryMs, outboxRepository, objectMapper,
-                propagationTopic, outboxMaxAttempts, pncPoolRemovalEnabled, pncPoolHubId, maxDispatchBatch, null);
+                propagationTopic, outboxMaxAttempts, pncPoolRemovalEnabled, pncPoolHubId, maxDispatchBatch,
+                DEFAULT_MAX_SLA_WINDOW, null);
     }
 
     @Autowired
@@ -106,6 +109,7 @@ public class PropagationService {
             @Value("${registry.propagation.pnc-pool-removal-enabled:true}") boolean pncPoolRemovalEnabled,
             @Value("${registry.propagation.pnc-pool-hub-id:pnc-pool}") String pncPoolHubId,
             @Value("${registry.propagation.max-dispatch-batch:50}") int maxDispatchBatch,
+            @Value("${registry.propagation.max-sla-window:1000}") int maxSlaWindow,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.propagationRepository = Objects.requireNonNull(pr, "propagationRepository");
         this.propagationDispatcher = Objects.requireNonNull(d, "propagationDispatcher");
@@ -131,6 +135,7 @@ public class PropagationService {
         this.pncPoolHubId = (pncPoolHubId == null || pncPoolHubId.isBlank())
                 ? DEFAULT_PNC_POOL_HUB_ID : pncPoolHubId.trim().toLowerCase(Locale.ROOT);
         this.maxDispatchBatch = Math.max(1, maxDispatchBatch);
+        this.maxSlaWindow = Math.max(1, maxSlaWindow);
         this.meterRegistry = meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null;
     }
 
@@ -237,7 +242,7 @@ public class PropagationService {
                 : normalizeHub(hubId);
 
         List<PropagationTask> candidates = propagationRepository.findDispatchCandidates(
-                tenantId, normalizedHub, maxDispatchBatch);
+                tenantId, normalizedHub, clock.instant(), maxDispatchBatch);
 
         List<PropagationTask> updatedTasks = new ArrayList<>();
         int deliveredCount = 0;
@@ -378,7 +383,7 @@ public class PropagationService {
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         assertCanManagePropagation(principal);
         Instant now = clock.instant();
-        List<PropagationTask> tasks = propagationRepository.findByTenant(tenantId);
+        List<PropagationTask> tasks = propagationRepository.findRecentByTenant(tenantId, maxSlaWindow);
         int total = tasks.size();
         if (total == 0) {
             return new SlaComplianceSummary(tenantId.value(), 0, 0, 0, 0, 100.0, 0.0, true);
