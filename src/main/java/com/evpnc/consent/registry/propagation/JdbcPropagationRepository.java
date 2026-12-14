@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -104,13 +105,34 @@ public class JdbcPropagationRepository implements PropagationRepository {
                         .map(entity -> toDomain(tenantId, entity)));
     }
 
+    private static final List<String> ACTIONABLE_STATUS_NAMES = List.of(
+            PropagationStatus.PENDING.name(),
+            PropagationStatus.FAILED_RETRYABLE.name(),
+            PropagationStatus.ESCALATED.name());
+
     @Override
     public List<PropagationTask> findByTenant(TenantId tenantId) {
         return schemaExecutor.executeInTenantSchema(
                 tenantId,
-                () -> repository.findTop500ByOrderByCreatedSequenceAsc().stream()
+                () -> repository.findAllByOrderByCreatedSequenceAsc().stream()
                         .map(entity -> toDomain(tenantId, entity))
                         .toList());
+    }
+
+    @Override
+    public List<PropagationTask> findDispatchCandidates(TenantId tenantId, String hubId, int limit) {
+        PageRequest page = PageRequest.of(0, Math.max(1, limit));
+        String normalizedHub = (hubId == null || hubId.isBlank()) ? null : hubId.trim().toLowerCase(Locale.ROOT);
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> {
+            List<PropagationTaskEntity> entities = normalizedHub == null
+                    ? repository.findByStatusInOrderByCreatedSequenceAsc(ACTIONABLE_STATUS_NAMES, page)
+                    : repository.findByStatusInAndHubIdOrderByCreatedSequenceAsc(
+                            ACTIONABLE_STATUS_NAMES, normalizedHub, page);
+            return entities.stream()
+                    .map(entity -> toDomain(tenantId, entity))
+                    .filter(PropagationTask::isActionable)
+                    .toList();
+        });
     }
 
     private static PropagationTaskEntity toEntity(PropagationTask task, long sequence) {

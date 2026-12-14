@@ -236,11 +236,8 @@ public class PropagationService {
                 ? null
                 : normalizeHub(hubId);
 
-        List<PropagationTask> candidates = propagationRepository.findByTenant(tenantId).stream()
-                .filter(PropagationTask::isActionable)
-                .filter(task -> normalizedHub == null || task.hubId().equals(normalizedHub))
-                .limit(maxDispatchBatch)
-                .toList();
+        List<PropagationTask> candidates = propagationRepository.findDispatchCandidates(
+                tenantId, normalizedHub, maxDispatchBatch);
 
         List<PropagationTask> updatedTasks = new ArrayList<>();
         int deliveredCount = 0;
@@ -392,12 +389,11 @@ public class PropagationService {
         List<Double> latenciesSec = new ArrayList<>(total);
         for (PropagationTask task : tasks) {
             boolean isDelivered = task.status() == PropagationStatus.DELIVERED && task.deliveredAt() != null;
-            boolean taskBreached = task.isSlaBreachedAt(now);
+            boolean taskBreached = isDelivered
+                    ? task.deliveredAt().isAfter(task.dueAt())
+                    : task.isSlaBreachedAt(now);
             if (isDelivered) {
                 delivered++;
-                if (!task.deliveredAt().isAfter(task.dueAt())) {
-                    withinSla++;
-                }
                 latenciesSec.add(Math.max(0.0,
                         Duration.between(task.createdAt(), task.deliveredAt()).toMillis() / 1000.0));
             } else {
@@ -406,6 +402,8 @@ public class PropagationService {
             }
             if (taskBreached) {
                 breached++;
+            } else {
+                withinSla++;
             }
         }
         Collections.sort(latenciesSec);

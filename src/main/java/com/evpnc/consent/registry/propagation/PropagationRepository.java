@@ -33,4 +33,13 @@ public interface PropagationRepository {
             String correlationId);
 
     List<PropagationTask> findByTenant(TenantId tenantId);
+
+    default List<PropagationTask> findDispatchCandidates(TenantId tenantId, String hubId, int limit) {
+        int safeLimit = Math.max(1, limit);
+        return findByTenant(tenantId).stream()
+                .filter(PropagationTask::isActionable)
+                .filter(task -> hubId == null || task.hubId().equals(hubId))
+                .limit(safeLimit)
+                .toList();
+    }
 }

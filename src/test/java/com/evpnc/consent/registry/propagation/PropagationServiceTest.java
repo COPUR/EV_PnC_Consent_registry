@@ -366,6 +366,14 @@ class PropagationServiceTest {
         assertThat(all).hasSize(3);
         assertThat(all.stream().filter(t -> "pnc-pool".equals(t.hubId())).toList()).hasSize(1);
 
+        // Pending tasks not yet past dueAt are within SLA (must not report false 0% compliance)
+        PropagationService.SlaComplianceSummary pendingSummary = pncService.slaSummary(tenantId, servicePrincipal);
+        assertThat(pendingSummary.totalTasks()).isEqualTo(3);
+        assertThat(pendingSummary.withinSlaCount()).isEqualTo(3);
+        assertThat(pendingSummary.breachedCount()).isZero();
+        assertThat(pendingSummary.compliancePct()).isEqualTo(100.0);
+        assertThat(pendingSummary.meets99PctTarget()).isTrue();
+
         clock.advance(Duration.ofSeconds(120));
         PropagationService.DispatchSummary batch1 = pncService.dispatchPending(tenantId, servicePrincipal, null);
         assertThat(batch1.processedCount()).isEqualTo(2);
@@ -380,6 +388,26 @@ class PropagationServiceTest {
         assertThat(summary.compliancePct()).isEqualTo(100.0);
         assertThat(summary.p99LatencySeconds()).isLessThanOrEqualTo(900.0);
         assertThat(summary.meets99PctTarget()).isTrue();
+
+        // Simulate a 4th task breaching the 900s SLA deadline
+        pncService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                2,
+                "drv_late_001",
+                "hubject",
+                "ROAMING_TOKEN_SYNC",
+                "USER_WITHDREW_CONSENT",
+                clock.instant(),
+                "corr-late-1"));
+        clock.advance(Duration.ofSeconds(901));
+        PropagationService.SlaComplianceSummary breachedSummary = pncService.slaSummary(tenantId, servicePrincipal);
+        assertThat(breachedSummary.totalTasks()).isEqualTo(4);
+        assertThat(breachedSummary.withinSlaCount()).isEqualTo(3);
+        assertThat(breachedSummary.breachedCount()).isEqualTo(1);
+        assertThat(breachedSummary.compliancePct()).isEqualTo(75.0);
+        assertThat(breachedSummary.meets99PctTarget()).isFalse();
     }
 
     private static final class MutableClock extends Clock {
