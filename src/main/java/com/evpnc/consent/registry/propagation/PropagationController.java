@@ -104,6 +104,18 @@ public class PropagationController {
                 .body(PropagationTaskResponse.from(acked, clock.instant()));
     }
 
+    @GetMapping("/sla-summary")
+    public ResponseEntity<PropagationService.SlaComplianceSummary> slaSummary(
+            @RequestHeader HttpHeaders headers) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        PropagationService.SlaComplianceSummary summary = propagationService.slaSummary(
+                scope.tenantId(),
+                scope.principal());
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(summary);
+    }
+
     public record DispatchRequest(String hubId) {
     }
 

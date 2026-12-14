@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -304,6 +305,159 @@ class PropagationServiceTest {
 
         PropagationService.DispatchSummary fourth = slaService.dispatchPending(tenantId, servicePrincipal, null);
         assertThat(fourth.processedCount()).isZero();
+    }
+
+    @Test
+    void revokingPncCertificateGrantEnqueuesPncPoolRemovalAndTracksSlaCompliance() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-15T00:00:00Z"));
+        InMemoryPropagationRepository repo = new InMemoryPropagationRepository();
+        TenantScopeService scopeService = new TenantScopeService(new InMemoryTenantRepository(),
+                new TenantProperties(), clock);
+        TenantId tenantId = TenantId.of("tr-pnc-pool-01");
+        PrincipalContext servicePrincipal = new PrincipalContext(tenantId, "svc-pnc", PrincipalRole.EMSP_SERVICE);
+
+        PropagationService pncService = new PropagationService(
+                repo,
+                task -> PropagationDispatcher.DispatchResult.success("pool-ack-" + task.hubId()),
+                scopeService,
+                clock,
+                "",
+                900L,
+                3,
+                0L,
+                Optional.empty(),
+                Optional.empty(),
+                "ev.consent.revocation-propagation.v1",
+                0,
+                true,
+                "pnc-pool",
+                2);
+
+        assertThat(pncService.slaSummary(tenantId, servicePrincipal).totalTasks()).isZero();
+        assertThat(pncService.slaSummary(tenantId, servicePrincipal).meets99PctTarget()).isTrue();
+
+        Instant revokedAt = clock.instant();
+        pncService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                2,
+                "drv_pnc_001",
+                "hubject",
+                "PNC_CERTIFICATE_PROVISIONING",
+                "USER_WITHDREW_CONSENT",
+                revokedAt,
+                "corr-pnc-1"));
+
+        // Non-PnC grant enqueues only its hub
+        pncService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                2,
+                "drv_tok_001",
+                "hubject",
+                "ROAMING_TOKEN_SYNC",
+                "USER_WITHDREW_CONSENT",
+                revokedAt,
+                "corr-tok-1"));
+
+        List<PropagationTask> all = pncService.listTasks(tenantId, servicePrincipal, null, null, null);
+        assertThat(all).hasSize(3);
+        assertThat(all.stream().filter(t -> "pnc-pool".equals(t.hubId())).toList()).hasSize(1);
+
+        // Pending tasks not yet past dueAt are within SLA (must not report false 0% compliance)
+        PropagationService.SlaComplianceSummary pendingSummary = pncService.slaSummary(tenantId, servicePrincipal);
+        assertThat(pendingSummary.totalTasks()).isEqualTo(3);
+        assertThat(pendingSummary.withinSlaCount()).isEqualTo(3);
+        assertThat(pendingSummary.breachedCount()).isZero();
+        assertThat(pendingSummary.compliancePct()).isEqualTo(100.0);
+        assertThat(pendingSummary.meets99PctTarget()).isTrue();
+
+        clock.advance(Duration.ofSeconds(120));
+        PropagationService.DispatchSummary batch1 = pncService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(batch1.processedCount()).isEqualTo(2);
+        PropagationService.DispatchSummary batch2 = pncService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(batch2.processedCount()).isEqualTo(1);
+
+        PropagationService.SlaComplianceSummary summary = pncService.slaSummary(tenantId, servicePrincipal);
+        assertThat(summary.totalTasks()).isEqualTo(3);
+        assertThat(summary.deliveredCount()).isEqualTo(3);
+        assertThat(summary.withinSlaCount()).isEqualTo(3);
+        assertThat(summary.breachedCount()).isZero();
+        assertThat(summary.compliancePct()).isEqualTo(100.0);
+        assertThat(summary.p99LatencySeconds()).isLessThanOrEqualTo(900.0);
+        assertThat(summary.meets99PctTarget()).isTrue();
+
+        // Simulate a 4th task breaching the 900s SLA deadline
+        pncService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId,
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                2,
+                "drv_late_001",
+                "hubject",
+                "ROAMING_TOKEN_SYNC",
+                "USER_WITHDREW_CONSENT",
+                clock.instant(),
+                "corr-late-1"));
+        clock.advance(Duration.ofSeconds(901));
+        PropagationService.SlaComplianceSummary breachedSummary = pncService.slaSummary(tenantId, servicePrincipal);
+        assertThat(breachedSummary.totalTasks()).isEqualTo(4);
+        assertThat(breachedSummary.withinSlaCount()).isEqualTo(3);
+        assertThat(breachedSummary.breachedCount()).isEqualTo(1);
+        assertThat(breachedSummary.compliancePct()).isEqualTo(75.0);
+        assertThat(breachedSummary.meets99PctTarget()).isFalse();
+    }
+
+    @Test
+    void dispatchDoesNotStarvePendingTasksBehindBackoffTasks() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-15T01:00:00Z"));
+        InMemoryPropagationRepository repo = new InMemoryPropagationRepository();
+        TenantScopeService scopeService = new TenantScopeService(new InMemoryTenantRepository(),
+                new TenantProperties(), clock);
+        TenantId tenantId = TenantId.of("tr-hol-01");
+        PrincipalContext servicePrincipal = new PrincipalContext(tenantId, "svc-hol", PrincipalRole.EMSP_SERVICE);
+        AtomicBoolean failHubject = new AtomicBoolean(true);
+
+        PropagationService holService = new PropagationService(
+                repo,
+                task -> ("hubject".equals(task.hubId()) && failHubject.get())
+                        ? PropagationDispatcher.DispatchResult.failure("temporary 503")
+                        : PropagationDispatcher.DispatchResult.success("ack-" + task.hubId()),
+                scopeService,
+                clock,
+                "",
+                900L,
+                3,
+                5000L,
+                Optional.empty(),
+                Optional.empty(),
+                "ev.consent.revocation-propagation.v1",
+                0,
+                true,
+                "pnc-pool",
+                2);
+
+        Instant t0 = clock.instant();
+        // 2 tasks put into backoff (nextAttemptAt = t0 + 5s)
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_b1", "hubject",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-b1"));
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_b2", "hubject",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-b2"));
+        PropagationService.DispatchSummary backoffRun = holService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(backoffRun.retryableFailureCount()).isEqualTo(2);
+
+        // Enqueue a fresh PENDING task while the first 2 are in backoff; batch=2 must still dispatch it
+        holService.enqueueRevocation(new PropagationService.EnqueueRevocationCommand(
+                tenantId, UUID.randomUUID(), UUID.randomUUID(), 2, "drv_p3", "gireve",
+                "ROAMING_TOKEN_SYNC", "USER_WITHDREW_CONSENT", t0, "corr-p3"));
+        PropagationService.DispatchSummary nextRun = holService.dispatchPending(tenantId, servicePrincipal, null);
+        assertThat(nextRun.processedCount()).isEqualTo(1);
+        assertThat(nextRun.deliveredCount()).isEqualTo(1);
+        assertThat(nextRun.tasks().get(0).hubId()).isEqualTo("gireve");
     }
 
     private static final class MutableClock extends Clock {
