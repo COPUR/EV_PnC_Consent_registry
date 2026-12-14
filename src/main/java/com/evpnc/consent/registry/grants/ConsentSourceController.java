@@ -1,11 +1,15 @@
 package com.evpnc.consent.registry.grants;
 
+import com.evpnc.consent.registry.shared.DomainException;
+import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
 import com.evpnc.consent.registry.tenancy.TenantRequestScope;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,18 +29,37 @@ public class ConsentSourceController {
 
     private final ConsentSourcePort consentSourcePort;
     private final TenantRequestResolver tenantRequestResolver;
+    private final ConsentSourceProperties properties;
 
     public ConsentSourceController(
             ConsentSourcePort consentSourcePort,
             TenantRequestResolver tenantRequestResolver) {
+        this(consentSourcePort, tenantRequestResolver, (ConsentSourceProperties) null);
+    }
+
+    @Autowired
+    public ConsentSourceController(
+            ConsentSourcePort consentSourcePort,
+            TenantRequestResolver tenantRequestResolver,
+            ObjectProvider<ConsentSourceProperties> propertiesProvider) {
+        this(consentSourcePort, tenantRequestResolver,
+                propertiesProvider != null ? propertiesProvider.getIfAvailable() : null);
+    }
+
+    ConsentSourceController(
+            ConsentSourcePort consentSourcePort,
+            TenantRequestResolver tenantRequestResolver,
+            ConsentSourceProperties properties) {
         this.consentSourcePort = Objects.requireNonNull(consentSourcePort, "consentSourcePort must not be null");
         this.tenantRequestResolver = Objects.requireNonNull(
                 tenantRequestResolver,
                 "tenantRequestResolver must not be null");
+        this.properties = properties;
     }
 
     @GetMapping("/status")
     public ResponseEntity<ConsentSourcePort.SourceStatus> getStatus(@RequestHeader HttpHeaders headers) {
+        assertEndpointEnabled();
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         return ResponseEntity.ok()
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
@@ -47,6 +70,7 @@ public class ConsentSourceController {
     public ResponseEntity<ConsentSourceEventResponse> ingestEvent(
             @RequestHeader HttpHeaders headers,
             @RequestBody ConsentSourceEventRequest request) {
+        assertEndpointEnabled();
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         ConsentSourcePort.IngestResult result = consentSourcePort.ingest(
                 new ConsentSourcePort.ConsentSourceCommand(
@@ -85,6 +109,15 @@ public class ConsentSourceController {
                         result.mostRestrictiveApplied(),
                         result.affectedGrants(),
                         grant.updatedAt()));
+    }
+
+    private void assertEndpointEnabled() {
+        if (properties != null && !properties.isEndpointEnabled()) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "CONSENT_SOURCE_ENDPOINT_DISABLED",
+                    "ConsentSource endpoint is disabled by kill-switch");
+        }
     }
 
     public record ConsentSourceEventRequest(

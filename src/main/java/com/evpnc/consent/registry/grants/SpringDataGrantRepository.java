@@ -9,10 +9,10 @@ import org.springframework.data.repository.ListCrudRepository;
  */
 public interface SpringDataGrantRepository extends ListCrudRepository<ConsentGrantEntity, UUID> {
 
-    List<ConsentGrantEntity> findAllByOrderByCreatedSequenceDesc();
+    List<ConsentGrantEntity> findTop500ByOrderByCreatedSequenceDesc();
 
-    List<ConsentGrantEntity> findByDriverRefAndHubIdOrderByCreatedSequenceDesc(String driverRef, String hubId);
+    List<ConsentGrantEntity> findTop100ByDriverRefAndHubIdOrderByCreatedSequenceDesc(String driverRef, String hubId);
 
-    List<ConsentGrantEntity> findByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
+    List<ConsentGrantEntity> findTop100ByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
             String driverRef, String hubId, String purposeCode);
 }

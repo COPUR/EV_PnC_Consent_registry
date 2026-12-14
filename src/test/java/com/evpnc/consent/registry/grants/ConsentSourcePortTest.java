@@ -192,5 +192,99 @@ class ConsentSourcePortTest {
                 null, null, null, null, null, null, null, null)))
                 .isInstanceOf(DomainException.class)
                 .hasMessageContaining("No consent grant");
+
+        // BOLA/IDOR: DRIVER targeting another driverRef gets 403 even on missing tuple or upstream revoke
+        assertThatThrownBy(() -> adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, DRIVER, "evt-idor-rev", ConsentSource.MOBILE_APP,
+                ConsentSourcePort.SourceAction.REVOKE, null, "drv_other_victim", "hubject", "ROAMING_TOKEN_SYNC",
+                null, null, null, null, null, null, null, null)))
+                .isInstanceOf(DomainException.class)
+                .extracting(ex -> ((DomainException) ex).getErrorKind())
+                .isEqualTo(ErrorKind.FORBIDDEN);
+
+        // sourceEventId > 200 chars rejected before VARCHAR(255) scoped_key
+        assertThatThrownBy(() -> adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "e".repeat(201), ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.GRANT,
+                null, "drv_conflict_1", "hubject", "ROAMING_TOKEN_SYNC", Set.of("OCPI_TOKEN_UID"),
+                "tr", null, null, null, null, NOW.plusSeconds(3600), "corr-len")))
+                .isInstanceOf(DomainException.class)
+                .extracting(ex -> ((DomainException) ex).getErrorKind())
+                .isEqualTo(ErrorKind.BAD_REQUEST);
+    }
+
+    @Test
+    void evaluationAndReoptInRespectMostRestrictiveWinsAfterBridgeRegrantAndLocalRevoke() {
+        properties.setEdevletBridgeEnabled(true);
+        // 1. Mobile grant -> EDEVLET_BRIDGE revoke -> EDEVLET_BRIDGE re-grant ACTIVE
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-1", ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.GRANT,
+                CollectionMethod.IN_APP_EXPLICIT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, null, null, NOW.plusSeconds(3600), "corr-tl-1"));
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-2", ConsentSource.EDEVLET_BRIDGE, ConsentSourcePort.SourceAction.REVOKE,
+                CollectionMethod.EDEVLET_CONSENT_BRIDGE, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED,
+                "upstream revoked", null, "corr-tl-2"));
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-3", ConsentSource.EDEVLET_BRIDGE, ConsentSourcePort.SourceAction.GRANT,
+                CollectionMethod.EDEVLET_CONSENT_BRIDGE, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, null, null, NOW.plusSeconds(3600), "corr-tl-3"));
+
+        // 2. Local MOBILE_APP revoke after bridge re-grant MUST evaluate as REVOKED (not older bridge ACTIVE)
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-4", ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.REVOKE,
+                CollectionMethod.IN_APP_EXPLICIT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, RevocationReasonCode.USER_WITHDREW_CONSENT,
+                "local revoke", null, "corr-tl-4"));
+        assertThat(grantService.findLatestGrantForEvaluation(
+                TENANT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC").get().status())
+                .isEqualTo(GrantStatus.REVOKED);
+
+        // 3. Local MOBILE_APP re-opt-in MUST succeed (older superseded UPSTREAM_EDEVLET_REVOKED must not brick it)
+        ConsentSourcePort.IngestResult reopt = adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-5", ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.GRANT,
+                CollectionMethod.IN_APP_EXPLICIT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, null, null, NOW.plusSeconds(3600), "corr-tl-5"));
+        assertThat(reopt.mostRestrictiveApplied()).isFalse();
+        assertThat(reopt.grant().status()).isEqualTo(GrantStatus.ACTIVE);
+        assertThat(grantService.findLatestGrantForEvaluation(
+                TENANT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC").get().status())
+                .isEqualTo(GrantStatus.ACTIVE);
+
+        // 4. Local revoke followed by EDEVLET_BRIDGE revoke MUST persist UPSTREAM_EDEVLET_REVOKED fail-closed state
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-6", ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.REVOKE,
+                CollectionMethod.IN_APP_EXPLICIT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, RevocationReasonCode.USER_WITHDREW_CONSENT,
+                "local revoke again", null, "corr-tl-6"));
+        adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-7", ConsentSource.EDEVLET_BRIDGE, ConsentSourcePort.SourceAction.REVOKE,
+                CollectionMethod.EDEVLET_CONSENT_BRIDGE, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED,
+                "upstream also revoked", null, "corr-tl-7"));
+        ConsentSourcePort.IngestResult blockedAfter = adapter.ingest(new ConsentSourcePort.ConsentSourceCommand(
+                TENANT, ADMIN, "evt-tl-8", ConsentSource.MOBILE_APP, ConsentSourcePort.SourceAction.GRANT,
+                CollectionMethod.IN_APP_EXPLICIT, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC",
+                Set.of("OCPI_TOKEN_UID"), "tr", null, null, null, null, NOW.plusSeconds(3600), "corr-tl-8"));
+        assertThat(blockedAfter.mostRestrictiveApplied()).isTrue();
+        assertThat(blockedAfter.grant().status()).isEqualTo(GrantStatus.REVOKED);
+        assertThat(blockedAfter.grant().revocationReason()).isEqualTo(RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED);
+
+        // 5. Direct GrantService.createGrant cannot bypass source role check or UPSTREAM_EDEVLET_REVOKED
+        PrincipalContext tlDriver = new PrincipalContext(TENANT, "drv_tl_1", PrincipalRole.DRIVER);
+        assertThatThrownBy(() -> grantService.createGrant(new GrantService.CreateGrantCommand(
+                TENANT, tlDriver, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC", Set.of("OCPI_TOKEN_UID"),
+                ConsentSource.EDEVLET_BRIDGE, CollectionMethod.EDEVLET_CONSENT_BRIDGE, "tr", null, null,
+                NOW.plusSeconds(3600), "direct-spoof")))
+                .isInstanceOf(DomainException.class)
+                .extracting(ex -> ((DomainException) ex).getErrorKind())
+                .isEqualTo(ErrorKind.FORBIDDEN);
+        assertThatThrownBy(() -> grantService.createGrant(new GrantService.CreateGrantCommand(
+                TENANT, tlDriver, "drv_tl_1", "hubject", "ROAMING_TOKEN_SYNC", Set.of("OCPI_TOKEN_UID"),
+                ConsentSource.MOBILE_APP, CollectionMethod.IN_APP_EXPLICIT, "tr", null, null,
+                NOW.plusSeconds(3600), "direct-bypass")))
+                .isInstanceOf(DomainException.class)
+                .extracting(ex -> ((DomainException) ex).getErrorKind())
+                .isEqualTo(ErrorKind.CONFLICT);
     }
 }

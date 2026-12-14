@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -286,7 +287,7 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
         for (String r : raw) {
             normalized.add(r.toUpperCase(Locale.ROOT));
         }
-        return Set.copyOf(normalized);
+        return Collections.unmodifiableSet(normalized);
     }
 
     public static String resolvePrimaryRoleClaim(JWTClaimsSet claims) {

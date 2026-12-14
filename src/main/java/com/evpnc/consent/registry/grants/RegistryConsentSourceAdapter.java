@@ -3,8 +3,8 @@ package com.evpnc.consent.registry.grants;
 import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
-import com.evpnc.consent.registry.tenancy.PrincipalContext;
-import com.evpnc.consent.registry.tenancy.PrincipalRole;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -12,6 +12,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,13 +32,14 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
     private final GrantRepository grantRepository;
     private final ConsentSourceProperties properties;
     private final TenantSchemaExecutor schemaExecutor;
+    private final MeterRegistry meterRegistry;
     private final Object[] tenantLockStripes = createStripes(LOCK_STRIPES);
 
     public RegistryConsentSourceAdapter(
             GrantService grantService,
             GrantRepository grantRepository,
             ConsentSourceProperties properties) {
-        this(grantService, grantRepository, properties, (TenantSchemaExecutor) null);
+        this(grantService, grantRepository, properties, (TenantSchemaExecutor) null, (MeterRegistry) null);
     }
 
     @Autowired
@@ -45,20 +47,24 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
             GrantService grantService,
             GrantRepository grantRepository,
             ConsentSourceProperties properties,
-            ObjectProvider<TenantSchemaExecutor> schemaExecutorProvider) {
+            ObjectProvider<TenantSchemaExecutor> schemaExecutorProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this(grantService, grantRepository, properties,
-                schemaExecutorProvider != null ? schemaExecutorProvider.getIfAvailable() : null);
+                schemaExecutorProvider != null ? schemaExecutorProvider.getIfAvailable() : null,
+                meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null);
     }
 
     RegistryConsentSourceAdapter(
             GrantService grantService,
             GrantRepository grantRepository,
             ConsentSourceProperties properties,
-            TenantSchemaExecutor schemaExecutor) {
+            TenantSchemaExecutor schemaExecutor,
+            MeterRegistry meterRegistry) {
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.schemaExecutor = schemaExecutor;
+        this.meterRegistry = meterRegistry;
     }
 
     @Override
@@ -72,11 +78,24 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
     @Override
     public IngestResult ingest(ConsentSourceCommand command) {
         Objects.requireNonNull(command, "command must not be null");
+        if (!properties.isEndpointEnabled()) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "CONSENT_SOURCE_ENDPOINT_DISABLED",
+                    "ConsentSource endpoint is disabled by kill-switch");
+        }
         if (command.sourceEventId() == null || command.sourceEventId().isBlank()) {
             throw new DomainException(
                     ErrorKind.BAD_REQUEST,
                     "SOURCE_EVENT_ID_MISSING",
                     "sourceEventId must not be blank");
+        }
+        String trimmedEventId = command.sourceEventId().trim();
+        if (trimmedEventId.length() > properties.getMaxSourceEventIdLength()) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "SOURCE_EVENT_ID_TOO_LONG",
+                    "sourceEventId exceeds max length of " + properties.getMaxSourceEventIdLength());
         }
         if (command.action() == null) {
             throw new DomainException(
@@ -85,7 +104,10 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
                     "action must be GRANT or REVOKE");
         }
         ConsentSource source = command.source() != null ? command.source() : properties.getDefaultSource();
-        assertRoleAuthorizedForSource(command.principal(), source);
+        GrantService.assertRoleAuthorizedForSource(command.principal(), source);
+        if (command.principal() != null) {
+            grantService.assertPrincipalCanActFor(command.tenantId(), command.principal(), command.driverRef());
+        }
         if (source == ConsentSource.EDEVLET_BRIDGE && !properties.isEdevletBridgeEnabled()) {
             throw new DomainException(
                     ErrorKind.CONFLICT,
@@ -93,7 +115,31 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
                     "Optional e-Devlet MCS source is disabled; local app channel remains active");
         }
 
-        return withTenantLock(command, () -> ingestLocked(command, source));
+        long startNs = System.nanoTime();
+        String outcome = "error";
+        try {
+            IngestResult result = withTenantLock(command, () -> ingestLocked(command, source));
+            outcome = result.deduplicated() ? "deduplicated"
+                    : (result.mostRestrictiveApplied() ? "most_restrictive" : "applied");
+            return result;
+        } finally {
+            recordIngestMetrics(source, command.action(), outcome, System.nanoTime() - startNs);
+        }
+    }
+
+    private void recordIngestMetrics(ConsentSource source, SourceAction action, String outcome, long elapsedNs) {
+        if (meterRegistry == null) {
+            return;
+        }
+        meterRegistry.counter("evpnc.consent_source.ingest.requests",
+                "source", source.name(),
+                "action", action.name(),
+                "outcome", outcome).increment();
+        Timer.builder("evpnc.consent_source.ingest.duration")
+                .tag("source", source.name())
+                .tag("action", action.name())
+                .register(meterRegistry)
+                .record(elapsedNs, TimeUnit.NANOSECONDS);
     }
 
     private IngestResult withTenantLock(ConsentSourceCommand command, Supplier<IngestResult> action) {
@@ -139,15 +185,13 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
                 && command.driverRef() != null && !command.driverRef().isBlank()
                 && command.hubId() != null && !command.hubId().isBlank()
                 && command.purposeCode() != null && !command.purposeCode().isBlank()) {
-            Optional<ConsentGrant> evaluated = grantService.findLatestGrantForEvaluation(
+            Optional<ConsentGrant> upstreamRevoked = grantService.findActiveUpstreamRevocation(
                     command.tenantId(),
                     command.driverRef().trim(),
                     command.hubId().trim().toLowerCase(Locale.ROOT),
                     command.purposeCode().trim().toUpperCase(Locale.ROOT));
-            if (evaluated.isPresent()
-                    && evaluated.get().status() == GrantStatus.REVOKED
-                    && evaluated.get().revocationReason() == RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED) {
-                ConsentGrant blocked = evaluated.get();
+            if (upstreamRevoked.isPresent()) {
+                ConsentGrant blocked = upstreamRevoked.get();
                 grantRepository.saveIdempotencyEntry(
                         command.tenantId(),
                         sourceKey,
@@ -213,30 +257,40 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
                 ? "Revoked via " + source.name() + " event " + command.sourceEventId()
                 : command.revocationDetail().trim();
 
+        List<ConsentGrant> activeMatches = matches.stream()
+                .filter(grant -> grant.status() == GrantStatus.ACTIVE)
+                .limit(properties.getMaxActiveRevokeBatch())
+                .toList();
         ConsentGrant primary = null;
         int revokedCount = 0;
-        for (ConsentGrant grant : matches) {
-            boolean wasActive = grant.status() == GrantStatus.ACTIVE;
-            if (wasActive) {
-                ConsentGrant revoked = grantService.revokeGrant(new GrantService.RevokeGrantCommand(
-                        command.tenantId(),
-                        command.principal(),
-                        grant.grantId(),
-                        reason,
-                        source.name(),
-                        detail,
-                        sourceKey + ":" + grant.grantId(),
-                        command.correlationId()));
-                if (primary == null) {
-                    primary = revoked;
-                }
-                if (revoked.status() == GrantStatus.REVOKED) {
-                    revokedCount++;
-                }
+        for (ConsentGrant grant : activeMatches) {
+            ConsentGrant revoked = grantService.revokeGrant(new GrantService.RevokeGrantCommand(
+                    command.tenantId(),
+                    command.principal(),
+                    grant.grantId(),
+                    reason,
+                    source.name(),
+                    detail,
+                    sourceKey + ":" + grant.grantId(),
+                    command.correlationId()));
+            if (primary == null) {
+                primary = revoked;
+            }
+            if (revoked.status() == GrantStatus.REVOKED) {
+                revokedCount++;
             }
         }
         if (primary == null) {
             primary = matches.get(0);
+            if (source == ConsentSource.EDEVLET_BRIDGE
+                    && grantService.findActiveUpstreamRevocation(command.tenantId(), driver, hub, purpose).isEmpty()) {
+                primary = grantService.recordUpstreamRevocationMarker(
+                        command.tenantId(),
+                        command.principal(),
+                        primary,
+                        detail,
+                        command.correlationId());
+            }
         }
         UUID targetGrantId = primary.grantId();
         grantRepository.saveIdempotencyEntry(
@@ -244,30 +298,6 @@ public class RegistryConsentSourceAdapter implements ConsentSourcePort {
                 sourceKey,
                 new GrantRepository.IdempotencyEntry(fingerprint, targetGrantId));
         return new IngestResult(primary, source, false, true, revokedCount);
-    }
-
-    private static void assertRoleAuthorizedForSource(PrincipalContext principal, ConsentSource source) {
-        if (principal == null) {
-            return;
-        }
-        PrincipalRole role = principal.role();
-        if (source == ConsentSource.EDEVLET_BRIDGE
-                && role != PrincipalRole.EDEVLET_BRIDGE
-                && role != PrincipalRole.EMSP_SERVICE
-                && role != PrincipalRole.ADMIN) {
-            throw new DomainException(
-                    ErrorKind.FORBIDDEN,
-                    "SOURCE_ROLE_FORBIDDEN",
-                    "Principal role " + role + " is not permitted to ingest EDEVLET_BRIDGE events");
-        }
-        if (source == ConsentSource.DPO_CONSOLE
-                && role != PrincipalRole.DPO
-                && role != PrincipalRole.ADMIN) {
-            throw new DomainException(
-                    ErrorKind.FORBIDDEN,
-                    "SOURCE_ROLE_FORBIDDEN",
-                    "Principal role " + role + " is not permitted to ingest DPO_CONSOLE events");
-        }
     }
 
     private static CollectionMethod defaultMethodFor(ConsentSource source) {

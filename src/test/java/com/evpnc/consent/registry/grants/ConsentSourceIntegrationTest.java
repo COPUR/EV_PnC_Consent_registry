@@ -8,14 +8,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.evpnc.consent.registry.safeguards.SafeguardMechanism;
 import com.evpnc.consent.registry.safeguards.SafeguardStatus;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.lang.reflect.Proxy;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.ObjectMapper;
@@ -28,11 +35,47 @@ import tools.jackson.databind.ObjectMapper;
 @AutoConfigureMockMvc
 class ConsentSourceIntegrationTest {
 
+    @TestConfiguration
+    static class QueryCountingConfig {
+        @Bean
+        static AtomicInteger repositoryCallCounter() {
+            return new AtomicInteger();
+        }
+
+        @Bean
+        static BeanPostProcessor grantRepositoryCountingProxy(AtomicInteger repositoryCallCounter) {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
+                    if (bean instanceof GrantRepository repo) {
+                        return Proxy.newProxyInstance(
+                                GrantRepository.class.getClassLoader(),
+                                new Class<?>[] {GrantRepository.class},
+                                (proxy, method, args) -> {
+                                    repositoryCallCounter.incrementAndGet();
+                                    return method.invoke(repo, args);
+                                });
+                    }
+                    return bean;
+                }
+            };
+        }
+    }
+
     @Autowired
     private MockMvc mockMvc;
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ConsentSourceProperties consentSourceProperties;
+
+    @Autowired
+    private AtomicInteger repositoryCallCounter;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @Test
     void ingestsAppAndEdevletEventsIdempotentlyAndFailsClosedDecisionWithinLatencyBudget() throws Exception {
@@ -62,6 +105,7 @@ class ConsentSourceIntegrationTest {
                 "hubId", "hubject",
                 "purposeCode", "ROAMING_TOKEN_SYNC",
                 "dataCategories", Set.of("OCPI_TOKEN_UID")));
+        repositoryCallCounter.set(0);
         mockMvc.perform(post("/v1/consent-sources/events")
                         .header("X-Tenant-Id", tenant)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -70,14 +114,18 @@ class ConsentSourceIntegrationTest {
                 .andExpect(jsonPath("$.source").value("MOBILE_APP"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.deduplicated").value(false));
+        assertThat(repositoryCallCounter.get()).isLessThanOrEqualTo(consentSourceProperties.getMaxQueriesPerIngest());
 
+        repositoryCallCounter.set(0);
         mockMvc.perform(post("/v1/consent-sources/events")
                         .header("X-Tenant-Id", tenant)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(grantBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deduplicated").value(true));
+        assertThat(repositoryCallCounter.get()).isLessThanOrEqualTo(consentSourceProperties.getMaxQueriesPerIngest());
 
+        repositoryCallCounter.set(0);
         long t0 = System.nanoTime();
         mockMvc.perform(post("/api/v1/decisions/evaluate")
                         .header("X-Tenant-Id", tenant)
@@ -90,7 +138,11 @@ class ConsentSourceIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.outcome").value("PERMIT"));
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
-        assertThat(elapsedMs).isLessThan(500L);
+        assertThat(elapsedMs).isLessThan(consentSourceProperties.getMaxDecisionLatencyMs());
+        assertThat(repositoryCallCounter.get()).isLessThanOrEqualTo(consentSourceProperties.getMaxQueriesPerEvaluate());
+
+        assertThat(meterRegistry.find("evpnc.consent_source.ingest.requests").counter()).isNotNull();
+        assertThat(meterRegistry.find("evpnc.consent_source.ingest.duration").timer()).isNotNull();
 
         mockMvc.perform(post("/v1/consent-sources/events")
                         .header("X-Tenant-Id", tenant)
@@ -117,5 +169,17 @@ class ConsentSourceIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.outcome").value("DENY"))
                 .andExpect(jsonPath("$.reasonCode").value("GRANT_REVOKED"));
+
+        consentSourceProperties.setEndpointEnabled(false);
+        try {
+            mockMvc.perform(post("/v1/consent-sources/events")
+                            .header("X-Tenant-Id", tenant)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(grantBody))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("CONSENT_SOURCE_ENDPOINT_DISABLED"));
+        } finally {
+            consentSourceProperties.setEndpointEnabled(true);
+        }
     }
 }

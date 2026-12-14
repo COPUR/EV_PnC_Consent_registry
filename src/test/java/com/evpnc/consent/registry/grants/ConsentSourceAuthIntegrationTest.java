@@ -139,6 +139,35 @@ class ConsentSourceAuthIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.source").value("EDEVLET_BRIDGE"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        // BOLA/IDOR: DRIVER cannot target another driver's consent on /v1/consent-sources/events
+        mockMvc.perform(post("/v1/consent-sources/events")
+                        .header("Authorization", "Bearer " + driverTok)
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sourceEventId", "idor-evt-1",
+                                "source", "MOBILE_APP",
+                                "action", "REVOKE",
+                                "driverRef", "drv_other_victim",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
+        // Direct /api/v1/grants cannot bypass EDEVLET_BRIDGE role check
+        mockMvc.perform(post("/api/v1/grants")
+                        .header("Authorization", "Bearer " + mint("drv_driver_1", tenant, "DRIVER", "ev:consent:write"))
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_driver_1",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC",
+                                "source", "EDEVLET_BRIDGE",
+                                "dataCategories", Set.of("OCPI_TOKEN_UID")))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SOURCE_ROLE_FORBIDDEN"));
     }
 
     private static String mint(String sub, String tenant, String role, String scope) throws Exception {

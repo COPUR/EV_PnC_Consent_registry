@@ -196,6 +196,16 @@ class BearerJwtAuthFilterTest {
         assertStatusPath(filter, "GET", "/v1/consent-sources/status",
                 "Bearer " + sign(rsaKey, readOk),
                 "other-tenant", 403);
+
+        JWTClaimsSet multiRole = baseClaims()
+                .claim("principal_role", "DRIVER")
+                .claim("role", "ADMIN")
+                .claim("roles", List.of("AUDITOR", "EMSP_SERVICE"))
+                .claim("authorities", List.of("ROLE_USER"))
+                .build();
+        assertThat(BearerJwtAuthFilter.extractRoles(multiRole))
+                .containsExactly("DRIVER", "ADMIN", "AUDITOR", "EMSP_SERVICE", "ROLE_USER");
+        assertThat(BearerJwtAuthFilter.resolvePrimaryRoleClaim(multiRole)).isEqualTo("DRIVER");
     }
 
     private static void assertStatusPath(BearerJwtAuthFilter filter, String method, String path,
