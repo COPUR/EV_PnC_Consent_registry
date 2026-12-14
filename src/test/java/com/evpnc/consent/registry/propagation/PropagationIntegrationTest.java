@@ -88,6 +88,55 @@ class PropagationIntegrationTest {
     }
 
     @Test
+    void revokingPncCertificateGrantTargetsPncPoolAndComputes99PctSlaSummary() throws Exception {
+        String tenant = uniqueTenant("prop-pnc-pool");
+        registerActiveSafeguard(tenant, "hubject");
+
+        MvcResult createRes = mockMvc.perform(post("/api/v1/grants")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_pnc_pool_1",
+                                "hubId", "hubject",
+                                "purposeCode", "PNC_CERTIFICATE_PROVISIONING"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String grantId = objectMapper.readTree(createRes.getResponse().getContentAsString())
+                .get("grantId").asString();
+
+        mockMvc.perform(post("/api/v1/grants/" + grantId + "/revoke")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"USER_WITHDREW_CONSENT\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/v1/propagation/tasks?grantId=" + grantId)
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(post("/v1/propagation/dispatch")
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(2))
+                .andExpect(jsonPath("$.deliveredCount").value(2));
+
+        mockMvc.perform(get("/v1/propagation/sla-summary")
+                        .header("X-Tenant-Id", tenant))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalTasks").value(2))
+                .andExpect(jsonPath("$.deliveredCount").value(2))
+                .andExpect(jsonPath("$.withinSlaCount").value(2))
+                .andExpect(jsonPath("$.compliancePct").value(100.0))
+                .andExpect(jsonPath("$.meets99PctTarget").value(true));
+
+        mockMvc.perform(get("/v1/propagation/sla-summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void enforcesRoleAuthorizationAndMultiTenantIsolationForPropagation() throws Exception {
         String tenantA = uniqueTenant("prop-iso-a");
         String tenantB = uniqueTenant("prop-iso-b");

@@ -9,10 +9,12 @@ import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -37,6 +40,9 @@ public class PropagationService {
 
     private static final int LOCK_STRIPES = 64;
     private static final String DEFAULT_PROPAGATION_TOPIC = "ev.consent.revocation-propagation.v1";
+    private static final String DEFAULT_PNC_POOL_HUB_ID = "pnc-pool";
+    private static final int DEFAULT_MAX_DISPATCH_BATCH = 50;
+    private static final double SLA_COMPLIANCE_TARGET_PCT = 99.0;
 
     private final PropagationRepository propagationRepository;
     private final PropagationDispatcher propagationDispatcher;
@@ -50,6 +56,10 @@ public class PropagationService {
     private final ObjectMapper objectMapper;
     private final String propagationTopic;
     private final int outboxMaxAttempts;
+    private final boolean pncPoolRemovalEnabled;
+    private final String pncPoolHubId;
+    private final int maxDispatchBatch;
+    private final MeterRegistry meterRegistry;
     private final Object[] taskLockStripes = createStripes(LOCK_STRIPES);
     private final ConcurrentMap<TenantId, Object> enqueueLocks = new ConcurrentHashMap<>();
 
@@ -67,6 +77,23 @@ public class PropagationService {
                 Optional.empty(), Optional.empty(), DEFAULT_PROPAGATION_TOPIC, 0);
     }
 
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
+            String partners, long slaSec, int maxAtt, long retryMs,
+            Optional<OutboxRepository> outboxRepository, Optional<ObjectMapper> objectMapper,
+            String propagationTopic, int outboxMaxAttempts) {
+        this(pr, d, ts, c, partners, slaSec, maxAtt, retryMs, outboxRepository, objectMapper,
+                propagationTopic, outboxMaxAttempts, true, DEFAULT_PNC_POOL_HUB_ID, DEFAULT_MAX_DISPATCH_BATCH);
+    }
+
+    public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
+            String partners, long slaSec, int maxAtt, long retryMs,
+            Optional<OutboxRepository> outboxRepository, Optional<ObjectMapper> objectMapper,
+            String propagationTopic, int outboxMaxAttempts,
+            boolean pncPoolRemovalEnabled, String pncPoolHubId, int maxDispatchBatch) {
+        this(pr, d, ts, c, partners, slaSec, maxAtt, retryMs, outboxRepository, objectMapper,
+                propagationTopic, outboxMaxAttempts, pncPoolRemovalEnabled, pncPoolHubId, maxDispatchBatch, null);
+    }
+
     @Autowired
     public PropagationService(PropagationRepository pr, PropagationDispatcher d, TenantScopeService ts, Clock c,
             @Value("${registry.propagation.roaming-partners:}") String roamingPartnersConfig,
@@ -75,7 +102,11 @@ public class PropagationService {
             @Value("${registry.propagation.retry-delay-ms:0}") long retryDelayMs,
             Optional<OutboxRepository> outboxRepository, Optional<ObjectMapper> objectMapper,
             @Value("${registry.kafka.topics.revocation-propagation:ev.consent.revocation-propagation.v1}")
-            String propagationTopic, @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+            String propagationTopic, @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
+            @Value("${registry.propagation.pnc-pool-removal-enabled:true}") boolean pncPoolRemovalEnabled,
+            @Value("${registry.propagation.pnc-pool-hub-id:pnc-pool}") String pncPoolHubId,
+            @Value("${registry.propagation.max-dispatch-batch:50}") int maxDispatchBatch,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.propagationRepository = Objects.requireNonNull(pr, "propagationRepository");
         this.propagationDispatcher = Objects.requireNonNull(d, "propagationDispatcher");
         this.tenantScopeService = Objects.requireNonNull(ts, "tenantScopeService");
@@ -96,13 +127,18 @@ public class PropagationService {
         this.propagationTopic = (propagationTopic == null || propagationTopic.isBlank())
                 ? DEFAULT_PROPAGATION_TOPIC : propagationTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
+        this.pncPoolRemovalEnabled = pncPoolRemovalEnabled;
+        this.pncPoolHubId = (pncPoolHubId == null || pncPoolHubId.isBlank())
+                ? DEFAULT_PNC_POOL_HUB_ID : pncPoolHubId.trim().toLowerCase(Locale.ROOT);
+        this.maxDispatchBatch = Math.max(1, maxDispatchBatch);
+        this.meterRegistry = meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null;
     }
 
     public PropagationTask enqueueRevocation(EnqueueRevocationCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         Instant createdAt = Objects.requireNonNull(command.revokedAt(), "revokedAt must not be null");
         String commandHub = normalizeHub(command.hubId());
-        List<String> targetHubs = resolveTargetHubs(commandHub);
+        List<String> targetHubs = resolveTargetHubs(commandHub, command.purposeCode());
         String normalizedDriver = command.driverRef() == null ? "" : command.driverRef().trim();
         String normalizedPurpose = command.purposeCode() == null
                 ? ""
@@ -203,6 +239,7 @@ public class PropagationService {
         List<PropagationTask> candidates = propagationRepository.findByTenant(tenantId).stream()
                 .filter(PropagationTask::isActionable)
                 .filter(task -> normalizedHub == null || task.hubId().equals(normalizedHub))
+                .limit(maxDispatchBatch)
                 .toList();
 
         List<PropagationTask> updatedTasks = new ArrayList<>();
@@ -228,6 +265,7 @@ public class PropagationService {
                 PropagationTask updated = attemptDispatch(current, attemptAt);
                 propagationRepository.save(updated);
                 enqueuePropagationEvent(updated, attemptAt);
+                recordDispatchMetrics(updated, attemptAt);
                 updatedTasks.add(updated);
 
                 switch (updated.status()) {
@@ -339,14 +377,85 @@ public class PropagationService {
         }
     }
 
-    private List<String> resolveTargetHubs(String commandHub) {
-        if (roamingPartners.isEmpty()) {
-            return List.of(commandHub);
+    public SlaComplianceSummary slaSummary(TenantId tenantId, PrincipalContext principal) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        assertCanManagePropagation(principal);
+        Instant now = clock.instant();
+        List<PropagationTask> tasks = propagationRepository.findByTenant(tenantId);
+        int total = tasks.size();
+        if (total == 0) {
+            return new SlaComplianceSummary(tenantId.value(), 0, 0, 0, 0, 100.0, 0.0, true);
         }
+        int delivered = 0;
+        int withinSla = 0;
+        int breached = 0;
+        List<Double> latenciesSec = new ArrayList<>(total);
+        for (PropagationTask task : tasks) {
+            boolean isDelivered = task.status() == PropagationStatus.DELIVERED && task.deliveredAt() != null;
+            boolean taskBreached = task.isSlaBreachedAt(now);
+            if (isDelivered) {
+                delivered++;
+                if (!task.deliveredAt().isAfter(task.dueAt())) {
+                    withinSla++;
+                }
+                latenciesSec.add(Math.max(0.0,
+                        Duration.between(task.createdAt(), task.deliveredAt()).toMillis() / 1000.0));
+            } else {
+                latenciesSec.add(Math.max(0.0,
+                        Duration.between(task.createdAt(), now).toMillis() / 1000.0));
+            }
+            if (taskBreached) {
+                breached++;
+            }
+        }
+        Collections.sort(latenciesSec);
+        int p99Index = Math.min(total - 1, Math.max(0, (int) Math.ceil(0.99 * total) - 1));
+        double p99Seconds = Math.round(latenciesSec.get(p99Index) * 100.0) / 100.0;
+        double compliancePct = Math.round(((double) withinSla * 10000.0) / total) / 100.0;
+        boolean meetsTarget = compliancePct >= SLA_COMPLIANCE_TARGET_PCT
+                && p99Seconds <= revocationSla.toSeconds();
+        return new SlaComplianceSummary(
+                tenantId.value(),
+                total,
+                delivered,
+                withinSla,
+                breached,
+                compliancePct,
+                p99Seconds,
+                meetsTarget);
+    }
+
+    private void recordDispatchMetrics(PropagationTask task, Instant attemptAt) {
+        if (meterRegistry == null) {
+            return;
+        }
+        meterRegistry.counter("evpnc.propagation.dispatch.attempts",
+                "hubId", task.hubId(),
+                "status", task.status().name()).increment();
+        if (task.isSlaBreachedAt(attemptAt)) {
+            meterRegistry.counter("evpnc.propagation.sla.breached",
+                    "hubId", task.hubId()).increment();
+        }
+    }
+
+    private List<String> resolveTargetHubs(String commandHub, String purposeCode) {
         Set<String> ordered = new LinkedHashSet<>();
         ordered.add(commandHub);
-        ordered.addAll(roamingPartners);
+        if (!roamingPartners.isEmpty()) {
+            ordered.addAll(roamingPartners);
+        }
+        if (pncPoolRemovalEnabled && isPncCertificatePurpose(purposeCode)) {
+            ordered.add(pncPoolHubId);
+        }
         return List.copyOf(ordered);
+    }
+
+    private static boolean isPncCertificatePurpose(String purposeCode) {
+        if (purposeCode == null || purposeCode.isBlank()) {
+            return false;
+        }
+        String normalized = purposeCode.trim().toUpperCase(Locale.ROOT);
+        return "PNC_CERTIFICATE_PROVISIONING".equals(normalized) || normalized.startsWith("PNC_");
     }
 
     private static Object[] createStripes(int count) {
@@ -385,6 +494,17 @@ public class PropagationService {
                     "ROLE_NOT_AUTHORIZED",
                     "Driver principals cannot view or dispatch roaming propagation tasks");
         }
+    }
+
+    public record SlaComplianceSummary(
+            String tenantId,
+            int totalTasks,
+            int deliveredCount,
+            int withinSlaCount,
+            int breachedCount,
+            double compliancePct,
+            double p99LatencySeconds,
+            boolean meets99PctTarget) {
     }
 
     public record EnqueueRevocationCommand(

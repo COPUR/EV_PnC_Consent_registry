@@ -108,7 +108,7 @@ public class JdbcPropagationRepository implements PropagationRepository {
     public List<PropagationTask> findByTenant(TenantId tenantId) {
         return schemaExecutor.executeInTenantSchema(
                 tenantId,
-                () -> repository.findAllByOrderByCreatedSequenceAsc().stream()
+                () -> repository.findTop500ByOrderByCreatedSequenceAsc().stream()
                         .map(entity -> toDomain(tenantId, entity))
                         .toList());
     }
