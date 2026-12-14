@@ -24,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +55,8 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
     public static final String ATTR_VERIFIED_CLAIMS = BearerJwtAuthFilter.class.getName() + ".VERIFIED_CLAIMS";
     private static final long JWKS_TTL_SECONDS = 300L;
     private static final long JWKS_REFRESH_COOLDOWN_SECONDS = 10L;
+    private static final Set<String> CONSENT_SOURCE_ROLES = Set.of(
+            "DRIVER", "DPO", "ADMIN", "EMSP_SERVICE", "EDEVLET_BRIDGE", "SERVICE");
     private static final Set<String> PUBLIC_ALLOWLIST = Set.of(
             "/",
             "/index.html",
@@ -207,6 +210,11 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
                     "Token lacks required OAuth2 scope for endpoint");
             return;
         }
+        if (isConsentSourceRoute(canonicalPath(req)) && !hasConsentSourceRole(claims)) {
+            reject(req, res, HttpStatus.FORBIDDEN, "INSUFFICIENT_ROLE",
+                    "Token lacks authorized RBAC role for ConsentSource endpoint");
+            return;
+        }
         req.setAttribute(ATTR_VERIFIED_CLAIMS, claims);
         chain.doFilter(req, res);
     }
@@ -228,6 +236,17 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
                 return true;
             }
         }
+        if (isConsentSourceRoute(uri)) {
+            if (writeOp) {
+                return scopes.contains("consent:sources:write")
+                        || scopes.contains("ev:consent:write")
+                        || scopes.contains("consent:grants:write");
+            }
+            return scopes.contains("consent:sources:read")
+                    || scopes.contains("consent:sources:write")
+                    || scopes.contains("ev:consent:read")
+                    || scopes.contains("ev:consent:write");
+        }
         if (writeOp) {
             return scopes.contains("ev:consent:write")
                     || scopes.contains("consent:grants:write")
@@ -242,6 +261,40 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
 
     private static boolean isDecisionRoute(String uri) {
         return uri.startsWith("/api/v1/decisions/") || uri.startsWith("/v1/decisions/");
+    }
+
+    private static boolean isConsentSourceRoute(String uri) {
+        return "/api/v1/consent-sources".equals(uri) || uri.startsWith("/api/v1/consent-sources/")
+                || "/v1/consent-sources".equals(uri) || uri.startsWith("/v1/consent-sources/");
+    }
+
+    private static boolean hasConsentSourceRole(JWTClaimsSet claims) {
+        for (String role : extractRoles(claims)) {
+            if (CONSENT_SOURCE_ROLES.contains(role)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static Set<String> extractRoles(JWTClaimsSet claims) {
+        Set<String> raw = new LinkedHashSet<>();
+        addScopeObj(raw, claims.getClaim("principal_role"));
+        addScopeObj(raw, claims.getClaim("role"));
+        addScopeObj(raw, claims.getClaim("roles"));
+        addScopeObj(raw, claims.getClaim("authorities"));
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String r : raw) {
+            normalized.add(r.toUpperCase(Locale.ROOT));
+        }
+        return Collections.unmodifiableSet(normalized);
+    }
+
+    public static String resolvePrimaryRoleClaim(JWTClaimsSet claims) {
+        for (String r : extractRoles(claims)) {
+            return r;
+        }
+        return null;
     }
 
     public static Set<String> extractScopes(JWTClaimsSet claims) {

@@ -1,0 +1,206 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: EV PnC Consent Source Boundary API (CON-15 / K-17)
+  version: 1.0.0
+  description: |
+    Canonical OpenAPI 3.1.0 contract for CON-15 / K-17 (`ADR-0007`):
+    single-writer ConsentSource ingestion boundary (`/v1/consent-sources/**`) separating
+    layer-1 system-of-record grants (`MOBILE_APP` default) from optional upstream
+    e-Devlet MCS ACL adapter signals (`EDEVLET_BRIDGE`, zero `mcs-contracts` leakage).
+servers:
+  - url: https://api.consent.evpnc.example
+    description: Production Consent Registry gateway (RS256 Bearer JWT + RBAC)
+security:
+  - bearerJwt: []
+paths:
+  /v1/consent-sources/events:
+    post:
+      operationId: ingestConsentSourceEvent
+      summary: Ingest an idempotent ConsentSource GRANT or REVOKE event (CON-15)
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/RequestIdHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsentSourceEventRequest'
+      responses:
+        '200':
+          description: Idempotent replay or revocation applied
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentSourceEventResponse'
+        '201':
+          description: Grant created from ConsentSource event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentSourceEventResponse'
+        '400':
+          $ref: '#/components/responses/ProblemError'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '403':
+          $ref: '#/components/responses/ProblemError'
+        '404':
+          $ref: '#/components/responses/ProblemError'
+        '409':
+          $ref: '#/components/responses/ProblemError'
+  /v1/consent-sources/status:
+    get:
+      operationId: getConsentSourceStatus
+      summary: Inspect single-loader ConsentSource configuration posture
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - $ref: '#/components/parameters/TraceparentHeader'
+      responses:
+        '200':
+          description: Current ConsentSource configuration posture
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentSourceStatusResponse'
+        '401':
+          $ref: '#/components/responses/ProblemError'
+        '403':
+          $ref: '#/components/responses/ProblemError'
+components:
+  securitySchemes:
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TenantHeader:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+    RequestIdHeader:
+      name: X-Request-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+    TraceparentHeader:
+      name: traceparent
+      in: header
+      required: false
+      schema:
+        type: string
+        pattern: '^00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$'
+  responses:
+    ProblemError:
+      description: RFC 9457 Problem Details error response
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+  schemas:
+    ConsentSource:
+      type: string
+      enum:
+        - MOBILE_APP
+        - WEB_PORTAL
+        - EDEVLET_BRIDGE
+        - DPO_CONSOLE
+    SourceAction:
+      type: string
+      enum:
+        - GRANT
+        - REVOKE
+    ConsentSourceEventRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - sourceEventId
+        - action
+        - driverRef
+        - hubId
+        - purposeCode
+      properties:
+        sourceEventId: {type: string, minLength: 1, maxLength: 128}
+        source: {$ref: '#/components/schemas/ConsentSource'}
+        action: {$ref: '#/components/schemas/SourceAction'}
+        collectionMethod: {type: string, maxLength: 64}
+        driverRef: {type: string, pattern: '^drv_[a-zA-Z0-9_-]{3,124}$'}
+        hubId: {type: string, minLength: 1, maxLength: 64}
+        purposeCode: {type: string, minLength: 1, maxLength: 64}
+        dataCategories:
+          type: array
+          items: {type: string}
+        language: {type: string, minLength: 2, maxLength: 16}
+        noticeVersion: {type: string, maxLength: 64}
+        noticeContentHash: {type: string, maxLength: 128}
+        revocationReason: {type: string, maxLength: 64}
+        revocationDetail: {type: string, maxLength: 256}
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+    ConsentSourceEventResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - sourceEventId
+        - source
+        - action
+        - grantId
+        - status
+        - receiptId
+        - deduplicated
+        - mostRestrictiveApplied
+        - affectedGrants
+        - updatedAt
+      properties:
+        sourceEventId: {type: string}
+        source: {$ref: '#/components/schemas/ConsentSource'}
+        action: {$ref: '#/components/schemas/SourceAction'}
+        grantId: {type: string, format: uuid}
+        status: {type: string, enum: [ACTIVE, REVOKED, EXPIRED]}
+        receiptId: {type: string, format: uuid}
+        deduplicated: {type: boolean}
+        mostRestrictiveApplied: {type: boolean}
+        affectedGrants: {type: integer, minimum: 0}
+        updatedAt: {type: string, format: date-time}
+    ConsentSourceStatusResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - defaultSource
+        - edevletBridgeEnabled
+        - failClosedConflict
+      properties:
+        defaultSource: {$ref: '#/components/schemas/ConsentSource'}
+        edevletBridgeEnabled: {type: boolean}
+        failClosedConflict: {type: boolean}
+    ProblemDetails:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, code, detail, instance]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer}
+        code: {type: string}
+        detail: {type: string}
+        instance: {type: string}
+        correlationId: {type: [string, "null"]}
+        timestamp: {type: [string, "null"], format: date-time}
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              field: {type: string}
+              code: {type: string}
+              message: {type: string}

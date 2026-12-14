@@ -146,6 +146,80 @@ class BearerJwtAuthFilterTest {
         assertStatus(filter, req("Bearer " + sign(rsaKey, scopelessClaims)), 403);
     }
 
+    @Test
+    void enforcesAuthScopeRbacAndTenantOnConsentSourceRoutes() throws Exception {
+        BearerJwtAuthFilter filter = newFilter(true, jwksUrl());
+        assertStatusPath(filter, "POST", "/v1/consent-sources/events", null, "tr-evpnc-emsp-01", 401);
+
+        JWTClaimsSet badScope = baseClaims().claim("scope", "ev:consent:read").claim("role", "EDEVLET_BRIDGE").build();
+        assertStatusPath(filter, "POST", "/v1/consent-sources/events", "Bearer " + sign(rsaKey, badScope),
+                "tr-evpnc-emsp-01", 403);
+
+        JWTClaimsSet noRole = baseClaims().claim("scope", "consent:sources:write").build();
+        assertStatusPath(filter, "POST", "/v1/consent-sources/events", "Bearer " + sign(rsaKey, noRole),
+                "tr-evpnc-emsp-01", 403);
+
+        JWTClaimsSet badRole = baseClaims().claim("scope", "consent:sources:write").claim("role", "VIEWER").build();
+        assertStatusPath(filter, "POST", "/v1/consent-sources/events", "Bearer " + sign(rsaKey, badRole),
+                "tr-evpnc-emsp-01", 403);
+
+        JWTClaimsSet okClaims = baseClaims()
+                .claim("scope", "consent:sources:write")
+                .claim("principal_role", "EDEVLET_BRIDGE")
+                .build();
+        MockHttpServletRequest okReq = new MockHttpServletRequest("POST", "/v1/consent-sources/events");
+        okReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + sign(rsaKey, okClaims));
+        okReq.addHeader("X-Tenant-Id", "tr-evpnc-emsp-01");
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(okReq, new MockHttpServletResponse(), chain);
+        assertThat(chain.getRequest()).isNotNull();
+
+        JWTClaimsSet readOk = baseClaims()
+                .claim("scope", "consent:sources:read")
+                .claim("principal_role", "ADMIN")
+                .build();
+        MockHttpServletRequest statusReq = new MockHttpServletRequest("GET", "/v1/consent-sources/status");
+        statusReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + sign(rsaKey, readOk));
+        statusReq.addHeader("X-Tenant-Id", "tr-evpnc-emsp-01");
+        MockFilterChain statusChain = new MockFilterChain();
+        filter.doFilter(statusReq, new MockHttpServletResponse(), statusChain);
+        assertThat(statusChain.getRequest()).isNotNull();
+
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, baseClaims().claim("scope", "consent:decisions:evaluate")
+                        .claim("principal_role", "ADMIN").build()),
+                "tr-evpnc-emsp-01", 403);
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, baseClaims().claim("scope", "consent:sources:read")
+                        .claim("principal_role", "AUDITOR").build()),
+                "tr-evpnc-emsp-01", 403);
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, readOk),
+                "other-tenant", 403);
+
+        JWTClaimsSet multiRole = baseClaims()
+                .claim("principal_role", "DRIVER")
+                .claim("role", "ADMIN")
+                .claim("roles", List.of("AUDITOR", "EMSP_SERVICE"))
+                .claim("authorities", List.of("ROLE_USER"))
+                .build();
+        assertThat(BearerJwtAuthFilter.extractRoles(multiRole))
+                .containsExactly("DRIVER", "ADMIN", "AUDITOR", "EMSP_SERVICE", "ROLE_USER");
+        assertThat(BearerJwtAuthFilter.resolvePrimaryRoleClaim(multiRole)).isEqualTo("DRIVER");
+    }
+
+    private static void assertStatusPath(BearerJwtAuthFilter filter, String method, String path,
+            String auth, String tenant, int expected) throws Exception {
+        MockHttpServletRequest r = new MockHttpServletRequest(method, path);
+        if (auth != null) {
+            r.addHeader(HttpHeaders.AUTHORIZATION, auth);
+        }
+        if (tenant != null) {
+            r.addHeader("X-Tenant-Id", tenant);
+        }
+        assertStatus(filter, r, expected);
+    }
+
     private BearerJwtAuthFilter newFilter(boolean enabled, String uri) {
         return new BearerJwtAuthFilter(objectMapper, fixedClock, enabled, uri, ISSUER, AUDIENCE, 60L);
     }

@@ -8,6 +8,7 @@ metadata:
   owner: CON Consent Squad
   status: candidate
   cards:
+    - CON-15
     - CON-36
     - CON-37
     - CON-38
@@ -68,4 +69,5 @@ spec:
       path: openapi/ev-dashboard-v1.yaml
       additionalSpecs:
         - openapi/ev-guest-afir-v1.yaml
+        - openapi/ev-consent-source-v1.yaml
       securitySchemes: [bearerJwt]

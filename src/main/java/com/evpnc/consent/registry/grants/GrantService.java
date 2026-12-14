@@ -23,6 +23,7 @@ import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -119,6 +120,8 @@ public class GrantService {
         Objects.requireNonNull(command, "command must not be null");
         tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
         tenantScopeService.assertPrincipalCanActForDriver(command.principal(), command.driverRef());
+        ConsentSource requestedSource = command.source() != null ? command.source() : ConsentSource.MOBILE_APP;
+        assertRoleAuthorizedForSource(command.principal(), requestedSource);
 
         String normalizedKey = normalizeIdempotencyKey(command.idempotencyKey());
         String fingerprint = buildCreateFingerprint(command);
@@ -136,6 +139,17 @@ public class GrantService {
                 ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
                 return new CreateGrantResult(existing, false);
             }
+        }
+        if (requestedSource != ConsentSource.EDEVLET_BRIDGE
+                && findActiveUpstreamRevocation(
+                        command.tenantId(),
+                        command.driverRef(),
+                        command.hubId(),
+                        command.purposeCode()).isPresent()) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "UPSTREAM_EDEVLET_REVOKED",
+                    "Upstream e-Devlet MCS revocation blocks local re-grant");
         }
 
         Instant now = clock.instant();
@@ -413,6 +427,7 @@ public class GrantService {
                 "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
                 "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
                 "purposes", List.of(grant.purposeCode()), "dataCategories", List.copyOf(grant.dataCategories()),
+                "source", grant.source().name(),
                 "status", status, "safeguardId", grant.safeguardId(), "receiptId", grant.latestReceiptId(),
                 "grantedAt", grant.grantedAt(), "expiresAt", grant.expiresAt(), "revokedAt", grant.revokedAt(),
                 "reasonCode", reasonCode, "initiatedBy", initiatedBy,
@@ -431,8 +446,10 @@ public class GrantService {
                 "tenantId", tenantValue, "grantId", grant.grantId(),
                 "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
                 "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
-                "dataCategories", List.copyOf(grant.dataCategories()), "status", status,
-                "receiptId", grant.latestReceiptId(), "reasonCode", reasonCode, "initiatedBy", initiatedBy,
+                "dataCategories", List.copyOf(grant.dataCategories()),
+                "source", grant.source().name(),
+                "status", status, "receiptId", grant.latestReceiptId(),
+                "reasonCode", reasonCode, "initiatedBy", initiatedBy,
                 "correlationId", corr, "updatedAt", grant.updatedAt());
         OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
                 grant.grantId(), grant.version(), grant.driverRef(), logEventId, logEventType,
@@ -501,7 +518,138 @@ public class GrantService {
                 driverRef,
                 hubId,
                 purposeCode);
-        return matches.isEmpty() ? Optional.empty() : Optional.of(matches.get(0));
+        if (matches.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<ConsentGrant> activeUpstreamRevocation = findActiveUpstreamRevocation(matches);
+        if (activeUpstreamRevocation.isPresent()) {
+            return activeUpstreamRevocation;
+        }
+        Map<ConsentSource, ConsentGrant> latestPerSource = new LinkedHashMap<>();
+        for (ConsentGrant candidate : matches) {
+            latestPerSource.putIfAbsent(candidate.source(), candidate);
+        }
+        for (ConsentGrant latestBySource : latestPerSource.values()) {
+            if (latestBySource.status() == GrantStatus.REVOKED
+                    && latestBySource.revocationReason() != RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED
+                    && latestBySource.revocationReason() != RevocationReasonCode.USER_WITHDREW_CONSENT) {
+                return Optional.of(latestBySource);
+            }
+        }
+        return Optional.of(matches.get(0));
+    }
+
+    public Optional<ConsentGrant> findActiveUpstreamRevocation(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            String purposeCode) {
+        if (driverRef == null || driverRef.isBlank()
+                || hubId == null || hubId.isBlank()
+                || purposeCode == null || purposeCode.isBlank()) {
+            return Optional.empty();
+        }
+        return findActiveUpstreamRevocation(grantRepository.findByTenantDriverHubPurpose(
+                tenantId,
+                driverRef,
+                hubId,
+                purposeCode));
+    }
+
+    private static Optional<ConsentGrant> findActiveUpstreamRevocation(List<ConsentGrant> matches) {
+        for (ConsentGrant candidate : matches) {
+            if (candidate.status() == GrantStatus.REVOKED
+                    && candidate.revocationReason() == RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED) {
+                return Optional.of(candidate);
+            }
+            if (candidate.source() == ConsentSource.EDEVLET_BRIDGE) {
+                return Optional.empty();
+            }
+        }
+        return Optional.empty();
+    }
+
+    public void assertPrincipalCanActFor(TenantId tenantId, PrincipalContext principal, String driverRef) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, driverRef);
+    }
+
+    public static void assertRoleAuthorizedForSource(PrincipalContext principal, ConsentSource source) {
+        if (principal == null || source == null) {
+            return;
+        }
+        PrincipalRole role = principal.role();
+        if (source == ConsentSource.EDEVLET_BRIDGE
+                && role != PrincipalRole.EDEVLET_BRIDGE
+                && role != PrincipalRole.EMSP_SERVICE
+                && role != PrincipalRole.ADMIN) {
+            throw new DomainException(
+                    ErrorKind.FORBIDDEN,
+                    "SOURCE_ROLE_FORBIDDEN",
+                    "Principal role " + role + " is not permitted to ingest EDEVLET_BRIDGE events");
+        }
+        if (source == ConsentSource.DPO_CONSOLE
+                && role != PrincipalRole.DPO
+                && role != PrincipalRole.ADMIN) {
+            throw new DomainException(
+                    ErrorKind.FORBIDDEN,
+                    "SOURCE_ROLE_FORBIDDEN",
+                    "Principal role " + role + " is not permitted to ingest DPO_CONSOLE events");
+        }
+    }
+
+    public ConsentGrant recordUpstreamRevocationMarker(
+            TenantId tenantId,
+            PrincipalContext principal,
+            ConsentGrant referenceGrant,
+            String detail,
+            String correlationId) {
+        Objects.requireNonNull(referenceGrant, "referenceGrant must not be null");
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, referenceGrant.driverRef());
+        assertRoleAuthorizedForSource(principal, ConsentSource.EDEVLET_BRIDGE);
+        Instant now = clock.instant();
+        Instant safeExpiry = (referenceGrant.expiresAt() != null && referenceGrant.expiresAt().isAfter(now))
+                ? referenceGrant.expiresAt() : null;
+        ConsentGrant marker = new ConsentGrant(
+                UUID.randomUUID(),
+                tenantId,
+                1,
+                referenceGrant.driverRef(),
+                referenceGrant.hubId(),
+                referenceGrant.purposeCode(),
+                referenceGrant.dataCategories(),
+                GrantStatus.REVOKED,
+                referenceGrant.legalBasis(),
+                referenceGrant.noticeVersion(),
+                referenceGrant.noticeContentHash(),
+                referenceGrant.safeguardId(),
+                referenceGrant.safeguardMechanism(),
+                ConsentSource.EDEVLET_BRIDGE,
+                CollectionMethod.EDEVLET_CONSENT_BRIDGE,
+                referenceGrant.language(),
+                referenceGrant.latestReceiptId(),
+                now,
+                safeExpiry,
+                now,
+                RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED,
+                detail,
+                ConsentSource.EDEVLET_BRIDGE.name(),
+                now);
+        grantRepository.save(marker);
+        GrantRevokedEvent revokedEvent = grantRepository.saveRevocationEvent(GrantRevokedEvent.fromGrant(
+                marker,
+                ConsentSource.EDEVLET_BRIDGE.name(),
+                correlationId));
+        enqueueGrantChangedEvent(
+                marker,
+                "REVOKED",
+                "RoamingGrantRevoked",
+                revokedEvent.eventId(),
+                marker.revocationReason().name(),
+                ConsentSource.EDEVLET_BRIDGE.name(),
+                revokedEvent);
+        return marker;
     }
 
     public boolean hasActiveGrantForOtherPurpose(
@@ -581,6 +729,8 @@ public class GrantService {
                 return "SYSTEM";
             case EMSP_SERVICE:
                 return "EMSP_SERVICE";
+            case EDEVLET_BRIDGE:
+                return "EDEVLET_BRIDGE";
             default:
                 return "SYSTEM";
         }

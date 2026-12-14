@@ -76,7 +76,7 @@ public class JdbcGrantRepository implements GrantRepository {
     @Override
     public List<ConsentGrant> findByTenant(TenantId tenantId) {
         return schemaExecutor.executeInTenantSchema(tenantId,
-                () -> grantRepository.findAllByOrderByCreatedSequenceDesc().stream()
+                () -> grantRepository.findTop500ByOrderByCreatedSequenceDesc().stream()
                         .map(entity -> toDomain(tenantId, entity)).toList());
     }
 
@@ -85,7 +85,7 @@ public class JdbcGrantRepository implements GrantRepository {
         String driver = driverRef.trim();
         String hub = hubId.trim().toLowerCase(Locale.ROOT);
         return schemaExecutor.executeInTenantSchema(tenantId,
-                () -> grantRepository.findByDriverRefAndHubIdOrderByCreatedSequenceDesc(driver, hub).stream()
+                () -> grantRepository.findTop100ByDriverRefAndHubIdOrderByCreatedSequenceDesc(driver, hub).stream()
                         .map(entity -> toDomain(tenantId, entity)).toList());
     }
 
@@ -96,7 +96,7 @@ public class JdbcGrantRepository implements GrantRepository {
         String hub = hubId.trim().toLowerCase(Locale.ROOT);
         String purpose = purposeCode.trim().toUpperCase(Locale.ROOT);
         return schemaExecutor.executeInTenantSchema(tenantId,
-                () -> grantRepository.findByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
+                () -> grantRepository.findTop100ByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(
                                 driver, hub, purpose).stream()
                         .map(entity -> toDomain(tenantId, entity)).toList());
     }
