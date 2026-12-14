@@ -10,6 +10,7 @@ import java.util.Locale;
 public enum PrincipalRole {
     DRIVER,
     EMSP_SERVICE,
+    EDEVLET_BRIDGE,
     DPO,
     ADMIN;
 
@@ -18,6 +19,9 @@ public enum PrincipalRole {
             return defaultRole;
         }
         String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+        if ("SERVICE".equals(normalized)) {
+            return EMSP_SERVICE;
+        }
         try {
             return PrincipalRole.valueOf(normalized);
         } catch (IllegalArgumentException ex) {

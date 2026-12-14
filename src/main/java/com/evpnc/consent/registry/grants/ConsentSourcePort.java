@@ -36,12 +36,12 @@ public interface ConsentSourcePort {
             RevocationReasonCode revocationReason,
             String revocationDetail,
             Instant expiresAt,
-            String idempotencyKey,
             String correlationId) {
     }
 
     record IngestResult(
             ConsentGrant grant,
+            ConsentSource ingestedSource,
             boolean deduplicated,
             boolean mostRestrictiveApplied,
             int affectedGrants) {

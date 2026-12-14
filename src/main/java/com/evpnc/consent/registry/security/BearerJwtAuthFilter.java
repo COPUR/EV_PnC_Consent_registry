@@ -263,20 +263,37 @@ public class BearerJwtAuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean isConsentSourceRoute(String uri) {
-        return uri.startsWith("/api/v1/consent-sources") || uri.startsWith("/v1/consent-sources");
+        return "/api/v1/consent-sources".equals(uri) || uri.startsWith("/api/v1/consent-sources/")
+                || "/v1/consent-sources".equals(uri) || uri.startsWith("/v1/consent-sources/");
     }
 
     private static boolean hasConsentSourceRole(JWTClaimsSet claims) {
-        Set<String> roles = new LinkedHashSet<>();
-        addScopeObj(roles, claims.getClaim("role"));
-        addScopeObj(roles, claims.getClaim("roles"));
-        addScopeObj(roles, claims.getClaim("authorities"));
-        for (String role : roles) {
-            if (CONSENT_SOURCE_ROLES.contains(role.toUpperCase(Locale.ROOT))) {
+        for (String role : extractRoles(claims)) {
+            if (CONSENT_SOURCE_ROLES.contains(role)) {
                 return true;
             }
         }
         return false;
+    }
+
+    public static Set<String> extractRoles(JWTClaimsSet claims) {
+        Set<String> raw = new LinkedHashSet<>();
+        addScopeObj(raw, claims.getClaim("principal_role"));
+        addScopeObj(raw, claims.getClaim("role"));
+        addScopeObj(raw, claims.getClaim("roles"));
+        addScopeObj(raw, claims.getClaim("authorities"));
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String r : raw) {
+            normalized.add(r.toUpperCase(Locale.ROOT));
+        }
+        return Set.copyOf(normalized);
+    }
+
+    public static String resolvePrimaryRoleClaim(JWTClaimsSet claims) {
+        for (String r : extractRoles(claims)) {
+            return r;
+        }
+        return null;
     }
 
     public static Set<String> extractScopes(JWTClaimsSet claims) {

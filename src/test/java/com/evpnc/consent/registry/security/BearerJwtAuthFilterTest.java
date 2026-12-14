@@ -165,7 +165,7 @@ class BearerJwtAuthFilterTest {
 
         JWTClaimsSet okClaims = baseClaims()
                 .claim("scope", "consent:sources:write")
-                .claim("role", "EDEVLET_BRIDGE")
+                .claim("principal_role", "EDEVLET_BRIDGE")
                 .build();
         MockHttpServletRequest okReq = new MockHttpServletRequest("POST", "/v1/consent-sources/events");
         okReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + sign(rsaKey, okClaims));
@@ -173,6 +173,29 @@ class BearerJwtAuthFilterTest {
         MockFilterChain chain = new MockFilterChain();
         filter.doFilter(okReq, new MockHttpServletResponse(), chain);
         assertThat(chain.getRequest()).isNotNull();
+
+        JWTClaimsSet readOk = baseClaims()
+                .claim("scope", "consent:sources:read")
+                .claim("principal_role", "ADMIN")
+                .build();
+        MockHttpServletRequest statusReq = new MockHttpServletRequest("GET", "/v1/consent-sources/status");
+        statusReq.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + sign(rsaKey, readOk));
+        statusReq.addHeader("X-Tenant-Id", "tr-evpnc-emsp-01");
+        MockFilterChain statusChain = new MockFilterChain();
+        filter.doFilter(statusReq, new MockHttpServletResponse(), statusChain);
+        assertThat(statusChain.getRequest()).isNotNull();
+
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, baseClaims().claim("scope", "consent:decisions:evaluate")
+                        .claim("principal_role", "ADMIN").build()),
+                "tr-evpnc-emsp-01", 403);
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, baseClaims().claim("scope", "consent:sources:read")
+                        .claim("principal_role", "AUDITOR").build()),
+                "tr-evpnc-emsp-01", 403);
+        assertStatusPath(filter, "GET", "/v1/consent-sources/status",
+                "Bearer " + sign(rsaKey, readOk),
+                "other-tenant", 403);
     }
 
     private static void assertStatusPath(BearerJwtAuthFilter filter, String method, String path,

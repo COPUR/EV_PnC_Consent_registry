@@ -74,6 +74,14 @@ class ConsentSourceContractAndArchitectureTest {
             assertThat(content)
                     .as("ADR-0007 ACL forbids mcs-contracts leakage in %s", file)
                     .doesNotContain("mcs-contracts");
+            if (file.toString().contains("/grants/")) {
+                assertThat(content)
+                        .as("Hot-path grants package must not perform filesystem scans in %s", file)
+                        .doesNotContain("Files.walk")
+                        .doesNotContain("Files.list")
+                        .doesNotContain("DirectoryStream")
+                        .doesNotContain("listFiles");
+            }
         }
     }
 }

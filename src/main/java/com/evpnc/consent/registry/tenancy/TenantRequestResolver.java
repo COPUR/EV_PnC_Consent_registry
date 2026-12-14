@@ -83,7 +83,7 @@ public class TenantRequestResolver {
                         "Verified Bearer JWT tenant_id claim is required");
             }
             rawPrincipalTenantId = jwtTenant.trim();
-            String jwtRole = firstNonBlankClaim(verifiedClaims, "principal_role", "role");
+            String jwtRole = BearerJwtAuthFilter.resolvePrimaryRoleClaim(verifiedClaims);
             if (jwtRole != null) {
                 rawPrincipalRole = jwtRole;
             } else if (allowsInternalOperatorHeaderDelegation(servletRequest, verifiedClaims)) {
@@ -167,15 +167,6 @@ public class TenantRequestResolver {
         }
         Object attr = req.getAttribute(BearerJwtAuthFilter.ATTR_VERIFIED_CLAIMS);
         return (attr instanceof JWTClaimsSet claims) ? claims : null;
-    }
-
-    private static String firstNonBlankClaim(JWTClaimsSet claims, String primary, String fallback) {
-        String p = stringClaim(claims, primary);
-        if (p != null && !p.isBlank()) {
-            return p.trim();
-        }
-        String f = stringClaim(claims, fallback);
-        return (f != null && !f.isBlank()) ? f.trim() : null;
     }
 
     private static String stringClaim(JWTClaimsSet claims, String name) {

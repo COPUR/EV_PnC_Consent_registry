@@ -193,3 +193,14 @@ components:
         code: {type: string}
         detail: {type: string}
         instance: {type: string}
+        correlationId: {type: [string, "null"]}
+        timestamp: {type: [string, "null"], format: date-time}
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              field: {type: string}
+              code: {type: string}
+              message: {type: string}

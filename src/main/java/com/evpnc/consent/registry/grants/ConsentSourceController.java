@@ -48,7 +48,6 @@ public class ConsentSourceController {
             @RequestHeader HttpHeaders headers,
             @RequestBody ConsentSourceEventRequest request) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
-        String idempotencyKey = headers.getFirst("Idempotency-Key");
         ConsentSourcePort.IngestResult result = consentSourcePort.ingest(
                 new ConsentSourcePort.ConsentSourceCommand(
                         scope.tenantId(),
@@ -67,16 +66,17 @@ public class ConsentSourceController {
                         request.revocationReason(),
                         request.revocationDetail(),
                         request.expiresAt(),
-                        idempotencyKey,
                         scope.correlationId()));
         ConsentGrant grant = result.grant();
-        boolean created = request.action() == ConsentSourcePort.SourceAction.GRANT && !result.deduplicated();
+        boolean created = request.action() == ConsentSourcePort.SourceAction.GRANT
+                && !result.deduplicated()
+                && !result.mostRestrictiveApplied();
         HttpStatus status = created ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status)
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(new ConsentSourceEventResponse(
                         request.sourceEventId(),
-                        grant.source(),
+                        result.ingestedSource(),
                         request.action(),
                         grant.grantId(),
                         grant.status(),

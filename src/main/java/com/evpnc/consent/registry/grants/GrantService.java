@@ -433,8 +433,10 @@ public class GrantService {
                 "tenantId", tenantValue, "grantId", grant.grantId(),
                 "mandateId", "mnd-" + grant.grantId().toString().substring(0, 8), "version", grant.version(),
                 "driverRef", grant.driverRef(), "hubId", grant.hubId(), "purposeCode", grant.purposeCode(),
-                "dataCategories", List.copyOf(grant.dataCategories()), "status", status,
-                "receiptId", grant.latestReceiptId(), "reasonCode", reasonCode, "initiatedBy", initiatedBy,
+                "dataCategories", List.copyOf(grant.dataCategories()),
+                "source", grant.source().name(),
+                "status", status, "receiptId", grant.latestReceiptId(),
+                "reasonCode", reasonCode, "initiatedBy", initiatedBy,
                 "correlationId", corr, "updatedAt", grant.updatedAt());
         OutboxSupport.enqueueEvent(outboxRepository, objectMapper, tenantValue, OutboxSupport.AGGREGATE_CONSENT_GRANT,
                 grant.grantId(), grant.version(), grant.driverRef(), logEventId, logEventType,
@@ -506,10 +508,11 @@ public class GrantService {
         if (matches.isEmpty()) {
             return Optional.empty();
         }
+        ConsentGrant newest = matches.get(0);
         for (ConsentGrant candidate : matches) {
             if (candidate.source() == ConsentSource.EDEVLET_BRIDGE
                     && candidate.status() == GrantStatus.ACTIVE) {
-                break;
+                return Optional.of(candidate);
             }
             if (candidate.status() == GrantStatus.REVOKED
                     && candidate.revocationReason() == RevocationReasonCode.UPSTREAM_EDEVLET_REVOKED) {
@@ -525,7 +528,7 @@ public class GrantService {
                 return Optional.of(latestBySource);
             }
         }
-        return Optional.of(matches.get(0));
+        return Optional.of(newest);
     }
 
     public boolean hasActiveGrantForOtherPurpose(
@@ -605,6 +608,8 @@ public class GrantService {
                 return "SYSTEM";
             case EMSP_SERVICE:
                 return "EMSP_SERVICE";
+            case EDEVLET_BRIDGE:
+                return "EDEVLET_BRIDGE";
             default:
                 return "SYSTEM";
         }
