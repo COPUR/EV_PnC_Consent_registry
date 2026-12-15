@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.rights;
 
+import com.evpnc.consent.registry.audit.AuditTrailService;
 import com.evpnc.consent.registry.grants.ConsentGrant;
 import com.evpnc.consent.registry.grants.ConsentSource;
 import com.evpnc.consent.registry.grants.GrantRepository;
@@ -54,6 +55,7 @@ public class RightsService {
     private final ObjectMapper objectMapper;
     private final GrantRepository grantRepository;
     private final ReceiptService receiptService;
+    private final AuditTrailService auditTrailService;
     private final String rightsRequestChangedTopic;
     private final int outboxMaxAttempts;
     private final int maxListWindow;
@@ -67,7 +69,7 @@ public class RightsService {
             TenantScopeService tenantScopeService,
             Clock clock) {
         this(rightsRepository, grantService, tenantScopeService, clock, Optional.empty(), Optional.empty(),
-                Optional.empty(), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
                 DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC, 0, 200, 100);
     }
 
@@ -81,7 +83,7 @@ public class RightsService {
             String rightsRequestChangedTopic,
             int outboxMaxAttempts) {
         this(rightsRepository, grantService, tenantScopeService, clock, outboxRepository, objectMapper,
-                Optional.empty(), Optional.empty(), Optional.empty(),
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
                 rightsRequestChangedTopic, outboxMaxAttempts, 200, 100);
     }
 
@@ -96,6 +98,7 @@ public class RightsService {
             Optional<GrantRepository> grantRepository,
             Optional<ReceiptService> receiptService,
             Optional<MeterRegistry> meterRegistry,
+            Optional<AuditTrailService> auditTrailService,
             @Value("${registry.kafka.topics.rights-request-changed:ev.consent.rights-request-changed.v1}")
             String rightsRequestChangedTopic,
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
@@ -111,6 +114,7 @@ public class RightsService {
         this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
         this.grantRepository = grantRepository != null ? grantRepository.orElse(null) : null;
         this.receiptService = receiptService != null ? receiptService.orElse(null) : null;
+        this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
         this.rightsRequestChangedTopic = (rightsRequestChangedTopic == null || rightsRequestChangedTopic.isBlank())
                 ? DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC : rightsRequestChangedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
@@ -189,6 +193,20 @@ public class RightsService {
                     new RightsRepository.IdempotencyEntry(fingerprint, created.requestId()));
         }
         enqueueRightsRequestChanged(created, "RightsRequestSubmitted", null);
+        if (auditTrailService != null) {
+            auditTrailService.recordLifecycleEvent(
+                    created.tenantId(),
+                    null,
+                    "RIGHTS_REQUEST_CREATED",
+                    "RIGHTS_REQUEST",
+                    created.requestId().toString(),
+                    command.principal(),
+                    created.driverRef(),
+                    created.submittedAt(),
+                    "SUCCESS",
+                    created.rightType().name() + "|" + created.status().name(),
+                    OutboxSupport.currentRequestCorrelationId(created.requestId().toString()));
+        }
         return new SubmitRightsRequestResult(created, true);
     }
 
@@ -418,6 +436,20 @@ public class RightsService {
                         new RightsRepository.IdempotencyEntry(fingerprint, updated.requestId()));
             }
             enqueueRightsRequestChanged(updated, "RightsRequestUpdated", command.correlationId());
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        updated.tenantId(),
+                        null,
+                        "RIGHTS_REQUEST_UPDATED",
+                        "RIGHTS_REQUEST",
+                        updated.requestId().toString(),
+                        command.principal(),
+                        updated.driverRef(),
+                        updated.updatedAt(),
+                        updated.status() == RightsRequestStatus.REJECTED ? "REJECTED" : "SUCCESS",
+                        updated.rightType().name() + "|" + updated.status().name(),
+                        command.correlationId());
+            }
             return updated;
         }
     }

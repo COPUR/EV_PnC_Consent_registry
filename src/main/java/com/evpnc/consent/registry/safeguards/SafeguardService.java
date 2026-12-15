@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.safeguards;
 
+import com.evpnc.consent.registry.audit.AuditTrailService;
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
@@ -39,6 +40,7 @@ public class SafeguardService {
     private final ObjectMapper objectMapper;
     private final String safeguardChangedTopic;
     private final int outboxMaxAttempts;
+    private final AuditTrailService auditTrailService;
     private final ConcurrentMap<String, Object> hubLocks = new ConcurrentHashMap<>();
 
     public SafeguardService(
@@ -46,7 +48,19 @@ public class SafeguardService {
             CatalogueService catalogueService,
             Clock clock) {
         this(safeguardRepository, catalogueService, clock, Optional.empty(), Optional.empty(),
-                DEFAULT_SAFEGUARD_CHANGED_TOPIC, 0);
+                Optional.empty(), DEFAULT_SAFEGUARD_CHANGED_TOPIC, 0);
+    }
+
+    public SafeguardService(
+            SafeguardRepository safeguardRepository,
+            CatalogueService catalogueService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            String safeguardChangedTopic,
+            int outboxMaxAttempts) {
+        this(safeguardRepository, catalogueService, clock, outboxRepository, objectMapper,
+                Optional.empty(), safeguardChangedTopic, outboxMaxAttempts);
     }
 
     @Autowired
@@ -56,6 +70,7 @@ public class SafeguardService {
             Clock clock,
             Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
+            Optional<AuditTrailService> auditTrailService,
             @Value("${registry.kafka.topics.safeguard-changed:ev.consent.safeguard-changed.v1}")
             String safeguardChangedTopic,
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
@@ -68,6 +83,7 @@ public class SafeguardService {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
         this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
         this.safeguardChangedTopic = (safeguardChangedTopic == null || safeguardChangedTopic.isBlank())
                 ? DEFAULT_SAFEGUARD_CHANGED_TOPIC : safeguardChangedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
@@ -109,6 +125,21 @@ public class SafeguardService {
                     nextVersion);
             SafeguardRecord saved = safeguardRepository.save(record);
             enqueueSafeguardChanged(saved, "SafeguardRegistered");
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        saved.tenantId(),
+                        null,
+                        existing.isPresent() ? "SAFEGUARD_UPDATED" : "SAFEGUARD_CREATED",
+                        "SAFEGUARD",
+                        saved.safeguardId().toString(),
+                        null,
+                        null,
+                        saved.updatedAt(),
+                        "SUCCESS",
+                        saved.hubId() + "|" + saved.mechanism().name() + "|" + saved.status().name()
+                                + "|v" + saved.version(),
+                        saved.safeguardId().toString());
+            }
             return saved;
         }
     }
@@ -125,6 +156,20 @@ public class SafeguardService {
             }
             SafeguardRecord saved = safeguardRepository.save(existing.revoke(clock.instant()));
             enqueueSafeguardChanged(saved, "SafeguardRevoked");
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        saved.tenantId(),
+                        null,
+                        "SAFEGUARD_UPDATED",
+                        "SAFEGUARD",
+                        saved.safeguardId().toString(),
+                        null,
+                        null,
+                        saved.updatedAt(),
+                        "SUCCESS",
+                        saved.hubId() + "|" + saved.status().name() + "|v" + saved.version(),
+                        saved.safeguardId().toString());
+            }
             return saved;
         }
     }

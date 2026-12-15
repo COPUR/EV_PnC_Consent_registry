@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.grants;
 
+import com.evpnc.consent.registry.audit.AuditTrailService;
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.ConsentPurpose;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
@@ -71,6 +72,7 @@ public class GrantService {
     private final int maxReconfirmationScanGrants;
     private final Counter grantReconfirmedCounter;
     private final TenantSchemaExecutor schemaExecutor;
+    private final AuditTrailService auditTrailService;
     private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
     private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
 
@@ -107,8 +109,8 @@ public class GrantService {
             int outboxMaxAttempts) {
         this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
                 propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
-                objectMapper, Optional.empty(), Optional.empty(), grantChangedTopic, grantEventLoggedTopic,
-                outboxMaxAttempts, true, 100);
+                objectMapper, Optional.empty(), Optional.empty(), Optional.empty(), grantChangedTopic,
+                grantEventLoggedTopic, outboxMaxAttempts, true, 100);
     }
 
     @Autowired
@@ -117,7 +119,7 @@ public class GrantService {
             PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
             Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper, Optional<MeterRegistry> meterRegistry,
-            Optional<TenantSchemaExecutor> schemaExecutor,
+            Optional<TenantSchemaExecutor> schemaExecutor, Optional<AuditTrailService> auditTrailService,
             @Value("${registry.kafka.topics.grant-changed:ev.consent.grant-changed.v1}") String grantChangedTopic,
             @Value("${registry.kafka.topics.grant-event-logged:ev.consent.grant-event-logged.v1}")
             String grantEventLoggedTopic,
@@ -147,6 +149,7 @@ public class GrantService {
                 ? Counter.builder("consent.rights.grant.reconfirmed").register(meterRegistry.get())
                 : null;
         this.schemaExecutor = schemaExecutor != null ? schemaExecutor.orElse(null) : null;
+        this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
     }
 
     public CreateGrantResult createGrant(CreateGrantCommand command) {
@@ -293,6 +296,20 @@ public class GrantService {
                     new GrantRepository.IdempotencyEntry(fingerprint, grant.grantId()));
         }
         enqueueGrantChangedEvent(grant, "ACTIVE", "RoamingGrantActive", null, null, null, null);
+        if (auditTrailService != null) {
+            auditTrailService.recordLifecycleEvent(
+                    grant.tenantId(),
+                    null,
+                    "GRANT_CREATED",
+                    "GRANT",
+                    grant.grantId().toString(),
+                    command.principal(),
+                    grant.driverRef(),
+                    grant.grantedAt(),
+                    "SUCCESS",
+                    grant.hubId() + "|" + grant.purposeCode() + "|" + grant.noticeVersion(),
+                    OutboxSupport.currentRequestCorrelationId(grant.grantId().toString()));
+        }
         return new CreateGrantResult(grant, true);
     }
 
@@ -437,6 +454,20 @@ public class GrantService {
             pendingRevocationProjections.add(revoked.grantId());
             projectionPublisher.publishGrantRevoked(revoked);
             pendingRevocationProjections.remove(revoked.grantId());
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        revoked.tenantId(),
+                        revokedEvent.eventId(),
+                        "GRANT_REVOKED",
+                        "GRANT",
+                        revoked.grantId().toString(),
+                        command.principal(),
+                        revoked.driverRef(),
+                        revoked.revokedAt(),
+                        "SUCCESS",
+                        revoked.hubId() + "|" + revoked.purposeCode() + "|" + revoked.revocationReason().name(),
+                        revokedEvent.correlationId());
+            }
             return revoked;
         }
     }
@@ -722,6 +753,21 @@ public class GrantService {
             projectionPublisher.publishGrantActive(reconfirmed, safeguard);
             if (grantReconfirmedCounter != null) {
                 grantReconfirmedCounter.increment();
+            }
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        reconfirmed.tenantId(),
+                        null,
+                        "RECEIPT_ISSUED",
+                        "GRANT",
+                        reconfirmed.grantId().toString(),
+                        command.principal(),
+                        reconfirmed.driverRef(),
+                        reconfirmed.updatedAt(),
+                        "SUCCESS",
+                        reconfirmed.hubId() + "|" + reconfirmed.purposeCode()
+                                + "|" + reconfirmed.noticeVersion(),
+                        OutboxSupport.currentRequestCorrelationId(reconfirmed.grantId().toString()));
             }
             return reconfirmed;
     }
