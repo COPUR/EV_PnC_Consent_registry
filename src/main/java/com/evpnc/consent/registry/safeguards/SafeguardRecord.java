@@ -25,6 +25,7 @@ public record SafeguardRecord(
         SafeguardStatus status,
         Instant signedAt,
         Instant kvkkNotifiedAt,
+        String boardNotificationReference,
         Instant effectiveFrom,
         Instant expiresAt,
         Instant updatedAt,
@@ -71,6 +72,27 @@ public record SafeguardRecord(
         hubId = hubId.trim().toLowerCase(Locale.ROOT);
         jurisdictionCountry = jurisdictionCountry.trim().toUpperCase(Locale.ROOT);
         contractReference = contractReference.trim();
+        boardNotificationReference = (boardNotificationReference == null || boardNotificationReference.isBlank())
+                ? null
+                : boardNotificationReference.trim();
+    }
+
+    public SafeguardRecord(
+            UUID safeguardId,
+            TenantId tenantId,
+            String hubId,
+            String jurisdictionCountry,
+            SafeguardMechanism mechanism,
+            String contractReference,
+            SafeguardStatus status,
+            Instant signedAt,
+            Instant kvkkNotifiedAt,
+            Instant effectiveFrom,
+            Instant expiresAt,
+            Instant updatedAt,
+            int version) {
+        this(safeguardId, tenantId, hubId, jurisdictionCountry, mechanism, contractReference,
+                status, signedAt, kvkkNotifiedAt, null, effectiveFrom, expiresAt, updatedAt, version);
     }
 
     public SafeguardRecord(
@@ -87,13 +109,22 @@ public record SafeguardRecord(
             Instant expiresAt,
             Instant updatedAt) {
         this(safeguardId, tenantId, hubId, jurisdictionCountry, mechanism, contractReference,
-                status, signedAt, kvkkNotifiedAt, effectiveFrom, expiresAt, updatedAt, 1);
+                status, signedAt, kvkkNotifiedAt, null, effectiveFrom, expiresAt, updatedAt, 1);
     }
 
     public Instant notificationDeadline() {
-        ZonedDateTime cursor = signedAt.atZone(ISTANBUL_ZONE);
+        return notificationDeadline(KVKK_NOTIFICATION_BUSINESS_DAYS);
+    }
+
+    public Instant notificationDeadline(int businessDays) {
+        return addBusinessDays(signedAt, businessDays);
+    }
+
+    public static Instant addBusinessDays(Instant start, int businessDays) {
+        Objects.requireNonNull(start, "start must not be null");
+        ZonedDateTime cursor = start.atZone(ISTANBUL_ZONE);
         int addedDays = 0;
-        while (addedDays < KVKK_NOTIFICATION_BUSINESS_DAYS) {
+        while (addedDays < businessDays) {
             cursor = cursor.plusDays(1);
             DayOfWeek day = cursor.getDayOfWeek();
             if (day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY) {
@@ -153,9 +184,48 @@ public record SafeguardRecord(
                 SafeguardStatus.REVOKED,
                 signedAt,
                 kvkkNotifiedAt,
+                boardNotificationReference,
                 effectiveFrom,
                 expiresAt,
                 revokedAt,
+                version + 1);
+    }
+
+    public SafeguardRecord markBoardNotified(
+            Instant notifiedAt,
+            String boardReference,
+            Instant modifiedAt) {
+        Objects.requireNonNull(notifiedAt, "notifiedAt must not be null");
+        Objects.requireNonNull(modifiedAt, "modifiedAt must not be null");
+        if (status == SafeguardStatus.REVOKED) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "SAFEGUARD_REVOKED",
+                    "Cannot record KVKK Board notification for a revoked safeguard: " + hubId);
+        }
+        if (status == SafeguardStatus.EXPIRED || (expiresAt != null && !modifiedAt.isBefore(expiresAt))) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "SAFEGUARD_EXPIRED",
+                    "Cannot record KVKK Board notification for an expired safeguard: " + hubId);
+        }
+        String resolvedRef = (boardReference != null && !boardReference.isBlank())
+                ? boardReference.trim()
+                : boardNotificationReference;
+        return new SafeguardRecord(
+                safeguardId,
+                tenantId,
+                hubId,
+                jurisdictionCountry,
+                mechanism,
+                contractReference,
+                status,
+                signedAt,
+                notifiedAt,
+                resolvedRef,
+                effectiveFrom,
+                expiresAt,
+                modifiedAt,
                 version + 1);
     }
 }

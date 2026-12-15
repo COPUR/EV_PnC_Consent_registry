@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -26,6 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/safeguards")
 public class SafeguardController {
+
+    private static final String HEADER_IDEMPOTENCY_KEY = "Idempotency-Key";
 
     private final SafeguardService safeguardService;
     private final TenantRequestResolver tenantRequestResolver;
@@ -45,6 +48,20 @@ public class SafeguardController {
         return safeguardService.listForTenant(scope.tenantId()).stream()
                 .map(SafeguardResponse::from)
                 .toList();
+    }
+
+    @GetMapping("/alerts")
+    public ResponseEntity<SafeguardService.SafeguardAlertReport> getSafeguardAlerts(
+            @RequestHeader HttpHeaders headers,
+            @RequestParam(required = false) Instant asOf,
+            @RequestParam(required = false) Integer limit) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        assertCanManageSafeguards(scope);
+        SafeguardService.SafeguardAlertReport report = safeguardService.evaluateAlerts(
+                scope.tenantId(), asOf, limit);
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(report);
     }
 
     @GetMapping("/{hubId}")
@@ -82,6 +99,27 @@ public class SafeguardController {
         return ResponseEntity.status(HttpStatus.CREATED).body(SafeguardResponse.from(saved));
     }
 
+    @PostMapping("/{hubId}/notify")
+    public ResponseEntity<SafeguardResponse> notifySafeguard(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable String hubId,
+            @RequestBody(required = false) NotifySafeguardRequest request) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        assertCanManageSafeguards(scope);
+        String idempotencyKey = headers.getFirst(HEADER_IDEMPOTENCY_KEY);
+        Instant kvkkNotifiedAt = request != null ? request.kvkkNotifiedAt() : null;
+        String boardNotificationReference = request != null ? request.boardNotificationReference() : null;
+        SafeguardRecord updated = safeguardService.notifyBoardFiling(
+                scope.tenantId(),
+                hubId,
+                kvkkNotifiedAt,
+                boardNotificationReference,
+                idempotencyKey);
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(SafeguardResponse.from(updated));
+    }
+
     @PostMapping("/{hubId}/revoke")
     public SafeguardResponse revokeSafeguard(
             @RequestHeader HttpHeaders headers,
@@ -112,6 +150,11 @@ public class SafeguardController {
             Instant expiresAt) {
     }
 
+    public record NotifySafeguardRequest(
+            Instant kvkkNotifiedAt,
+            String boardNotificationReference) {
+    }
+
     public record SafeguardResponse(
             UUID safeguardId,
             String tenantId,
@@ -122,9 +165,11 @@ public class SafeguardController {
             SafeguardStatus status,
             Instant signedAt,
             Instant kvkkNotifiedAt,
+            String boardNotificationReference,
             Instant effectiveFrom,
             Instant expiresAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            int version) {
 
         static SafeguardResponse from(SafeguardRecord record) {
             return new SafeguardResponse(
@@ -137,9 +182,11 @@ public class SafeguardController {
                     record.status(),
                     record.signedAt(),
                     record.kvkkNotifiedAt(),
+                    record.boardNotificationReference(),
                     record.effectiveFrom(),
                     record.expiresAt(),
-                    record.updatedAt());
+                    record.updatedAt(),
+                    record.version());
         }
     }
 }

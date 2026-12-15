@@ -9,8 +9,12 @@ import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,11 +26,12 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Manages tenant-scoped KVKK cross-border safeguard registrations and status transitions
- * (RC-LEGAL-001..003).
+ * Manages tenant-scoped KVKK cross-border safeguard registrations, alert evaluation,
+ * Board notification updates, and status transitions (RC-LEGAL-001..003).
  */
 @Service
 public class SafeguardService {
@@ -41,6 +46,14 @@ public class SafeguardService {
     private final String safeguardChangedTopic;
     private final int outboxMaxAttempts;
     private final AuditTrailService auditTrailService;
+    private final boolean alertsEnabled;
+    private final boolean notifyEnabled;
+    private final int notificationBusinessDays;
+    private final int dueSoonBusinessDays;
+    private final int expiryWarningDays;
+    private final int maxAlertWindow;
+    private final Counter alertEvaluatedCounter;
+    private final Counter notifiedCounter;
     private final ConcurrentMap<String, Object> hubLocks = new ConcurrentHashMap<>();
 
     public SafeguardService(
@@ -63,6 +76,20 @@ public class SafeguardService {
                 Optional.empty(), safeguardChangedTopic, outboxMaxAttempts);
     }
 
+    public SafeguardService(
+            SafeguardRepository safeguardRepository,
+            CatalogueService catalogueService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            Optional<AuditTrailService> auditTrailService,
+            String safeguardChangedTopic,
+            int outboxMaxAttempts) {
+        this(safeguardRepository, catalogueService, clock, outboxRepository, objectMapper,
+                auditTrailService, Optional.empty(), safeguardChangedTopic, outboxMaxAttempts,
+                true, true, 5, 2, 30, 200);
+    }
+
     @Autowired
     public SafeguardService(
             SafeguardRepository safeguardRepository,
@@ -71,9 +98,16 @@ public class SafeguardService {
             Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
             Optional<AuditTrailService> auditTrailService,
+            Optional<MeterRegistry> meterRegistry,
             @Value("${registry.kafka.topics.safeguard-changed:ev.consent.safeguard-changed.v1}")
             String safeguardChangedTopic,
-            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
+            @Value("${registry.safeguard.alerts-enabled:true}") boolean alertsEnabled,
+            @Value("${registry.safeguard.notify-enabled:true}") boolean notifyEnabled,
+            @Value("${registry.safeguard.notification-business-days:5}") int notificationBusinessDays,
+            @Value("${registry.safeguard.due-soon-business-days:2}") int dueSoonBusinessDays,
+            @Value("${registry.safeguard.expiry-warning-days:30}") int expiryWarningDays,
+            @Value("${registry.safeguard.max-alert-window:200}") int maxAlertWindow) {
         this.safeguardRepository = Objects.requireNonNull(
                 safeguardRepository,
                 "safeguardRepository must not be null");
@@ -87,6 +121,18 @@ public class SafeguardService {
         this.safeguardChangedTopic = (safeguardChangedTopic == null || safeguardChangedTopic.isBlank())
                 ? DEFAULT_SAFEGUARD_CHANGED_TOPIC : safeguardChangedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
+        this.alertsEnabled = alertsEnabled;
+        this.notifyEnabled = notifyEnabled;
+        this.notificationBusinessDays = Math.max(1, notificationBusinessDays);
+        this.dueSoonBusinessDays = Math.max(0, dueSoonBusinessDays);
+        this.expiryWarningDays = Math.max(1, expiryWarningDays);
+        this.maxAlertWindow = Math.max(1, maxAlertWindow);
+        this.alertEvaluatedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.safeguard.alert.evaluated").register(meterRegistry.get())
+                : null;
+        this.notifiedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.safeguard.notified").register(meterRegistry.get())
+                : null;
     }
 
     public SafeguardRecord registerSafeguard(RegisterSafeguardCommand command) {
@@ -108,6 +154,7 @@ public class SafeguardService {
                     command.tenantId(), hub.hubId());
             UUID safeguardId = existing.map(SafeguardRecord::safeguardId).orElseGet(UUID::randomUUID);
             int nextVersion = existing.map(rec -> rec.version() + 1).orElse(1);
+            String preservedBoardRef = existing.map(SafeguardRecord::boardNotificationReference).orElse(null);
 
             SafeguardRecord record = new SafeguardRecord(
                     safeguardId,
@@ -119,6 +166,7 @@ public class SafeguardService {
                     status,
                     signedAt,
                     command.kvkkNotifiedAt(),
+                    preservedBoardRef,
                     effectiveFrom,
                     command.expiresAt(),
                     now,
@@ -174,6 +222,162 @@ public class SafeguardService {
         }
     }
 
+    @Transactional
+    public SafeguardRecord notifyBoardFiling(
+            TenantId tenantId,
+            String hubId,
+            Instant kvkkNotifiedAt,
+            String boardNotificationReference,
+            String idempotencyKey) {
+        if (!notifyEnabled) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "SAFEGUARD_NOTIFY_DISABLED",
+                    "KVKK Board safeguard notification is disabled by configuration");
+        }
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        Instant now = clock.instant();
+        Instant effectiveNotifiedAt = kvkkNotifiedAt != null ? kvkkNotifiedAt : now;
+        SafeguardRepository.NotifyResult result = safeguardRepository.notifyBoardFiling(
+                new SafeguardRepository.NotifyCommand(
+                        tenantId,
+                        hubId,
+                        effectiveNotifiedAt,
+                        boardNotificationReference,
+                        now,
+                        idempotencyKey));
+        SafeguardRecord saved = result.record();
+        if (result.newlyNotified()) {
+            enqueueSafeguardChanged(saved, "SafeguardNotified");
+            if (auditTrailService != null) {
+                auditTrailService.recordLifecycleEvent(
+                        saved.tenantId(),
+                        null,
+                        "SAFEGUARD_NOTIFIED",
+                        "SAFEGUARD",
+                        saved.safeguardId().toString(),
+                        null,
+                        null,
+                        saved.updatedAt(),
+                        "SUCCESS",
+                        saved.hubId() + "|" + saved.mechanism().name() + "|notified="
+                                + saved.kvkkNotifiedAt() + "|v" + saved.version(),
+                        saved.safeguardId().toString());
+            }
+            if (notifiedCounter != null) {
+                notifiedCounter.increment();
+            }
+        }
+        return saved;
+    }
+
+    public SafeguardAlertReport evaluateAlerts(TenantId tenantId, Instant asOf, Integer limit) {
+        if (!alertsEnabled) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "SAFEGUARD_ALERTS_DISABLED",
+                    "KVKK safeguard alert evaluation is disabled by configuration");
+        }
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        Instant effectiveAsOf = asOf != null ? asOf : clock.instant();
+        int boundedLimit = limit == null
+                ? maxAlertWindow
+                : Math.min(Math.max(1, limit), maxAlertWindow);
+        List<SafeguardRecord> records = safeguardRepository.findByTenantBounded(tenantId, boundedLimit);
+
+        List<SafeguardAlertItem> alerts = new ArrayList<>();
+        int overdueCount = 0;
+        int dueSoonCount = 0;
+        int expiringSoonCount = 0;
+        int expiredCount = 0;
+
+        Instant expiryHorizon = effectiveAsOf.plus(expiryWarningDays, ChronoUnit.DAYS);
+        Instant dueSoonHorizon = SafeguardRecord.addBusinessDays(effectiveAsOf, dueSoonBusinessDays);
+
+        for (SafeguardRecord record : records) {
+            if (record.status() == SafeguardStatus.REVOKED) {
+                continue;
+            }
+            Instant deadline = record.notificationDeadline(notificationBusinessDays);
+            boolean expired = record.status() == SafeguardStatus.EXPIRED
+                    || (record.expiresAt() != null && !effectiveAsOf.isBefore(record.expiresAt()));
+            if (expired) {
+                expiredCount++;
+                alerts.add(new SafeguardAlertItem(
+                        record.safeguardId(),
+                        record.hubId(),
+                        record.mechanism(),
+                        record.status(),
+                        "SAFEGUARD_EXPIRED",
+                        "CRITICAL",
+                        deadline,
+                        record.kvkkNotifiedAt(),
+                        record.expiresAt(),
+                        "Safeguard expired for hub " + record.hubId()));
+            } else if (record.expiresAt() != null && !record.expiresAt().isAfter(expiryHorizon)) {
+                expiringSoonCount++;
+                alerts.add(new SafeguardAlertItem(
+                        record.safeguardId(),
+                        record.hubId(),
+                        record.mechanism(),
+                        record.status(),
+                        "SAFEGUARD_EXPIRING_SOON",
+                        "WARNING",
+                        deadline,
+                        record.kvkkNotifiedAt(),
+                        record.expiresAt(),
+                        "Safeguard expires within " + expiryWarningDays + " days for hub " + record.hubId()));
+            }
+
+            if (!expired
+                    && record.mechanism() == SafeguardMechanism.KVKK_STANDARD_CONTRACT
+                    && record.kvkkNotifiedAt() == null) {
+                if (effectiveAsOf.isAfter(deadline)) {
+                    overdueCount++;
+                    alerts.add(new SafeguardAlertItem(
+                            record.safeguardId(),
+                            record.hubId(),
+                            record.mechanism(),
+                            record.status(),
+                            "NOTIFICATION_OVERDUE",
+                            "CRITICAL",
+                            deadline,
+                            null,
+                            record.expiresAt(),
+                            "KVKK Board notification exceeded " + notificationBusinessDays
+                                    + "-business-day deadline for hub " + record.hubId()));
+                } else if (!deadline.isAfter(dueSoonHorizon)) {
+                    dueSoonCount++;
+                    alerts.add(new SafeguardAlertItem(
+                            record.safeguardId(),
+                            record.hubId(),
+                            record.mechanism(),
+                            record.status(),
+                            "NOTIFICATION_DUE_SOON",
+                            "WARNING",
+                            deadline,
+                            null,
+                            record.expiresAt(),
+                            "KVKK Board notification due within " + dueSoonBusinessDays
+                                    + " business days for hub " + record.hubId()));
+                }
+            }
+        }
+
+        if (alertEvaluatedCounter != null) {
+            alertEvaluatedCounter.increment();
+        }
+        return new SafeguardAlertReport(
+                tenantId.value(),
+                effectiveAsOf,
+                records.size(),
+                overdueCount,
+                dueSoonCount,
+                expiringSoonCount,
+                expiredCount,
+                List.copyOf(alerts));
+    }
+
     private void enqueueSafeguardChanged(SafeguardRecord saved, String eventType) {
         if (outboxRepository == null) {
             return;
@@ -184,13 +388,16 @@ public class SafeguardService {
                 : saved.status().name();
         UUID eventId = DeterministicEventId.forSafeguardChanged(
                 tenantValue, saved.safeguardId(), saved.version(), wireStatus);
+        String boardRef = saved.boardNotificationReference() != null
+                ? saved.boardNotificationReference()
+                : saved.contractReference();
         Map<String, Object> payload = OutboxSupport.orderedMap(
                 "eventId", eventId, "eventType", eventType, "eventVersion", 1,
                 "occurredAt", saved.updatedAt(), "tenantId", tenantValue,
                 "safeguardId", saved.safeguardId(), "version", saved.version(),
                 "hubId", saved.hubId(), "destinationCountry", saved.jurisdictionCountry(),
                 "mechanism", saved.mechanism().name(), "status", wireStatus,
-                "boardNotificationRef", saved.contractReference(),
+                "boardNotificationRef", boardRef,
                 "effectiveFrom", saved.effectiveFrom(), "expiresAt", saved.expiresAt(),
                 "updatedAt", saved.updatedAt());
         String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + saved.hubId();
@@ -259,6 +466,30 @@ public class SafeguardService {
         public boolean isValid() {
             return failureCode == null;
         }
+    }
+
+    public record SafeguardAlertItem(
+            UUID safeguardId,
+            String hubId,
+            SafeguardMechanism mechanism,
+            SafeguardStatus status,
+            String alertType,
+            String severity,
+            Instant notificationDeadline,
+            Instant kvkkNotifiedAt,
+            Instant expiresAt,
+            String message) {
+    }
+
+    public record SafeguardAlertReport(
+            String tenantId,
+            Instant asOf,
+            int totalEvaluated,
+            int overdueCount,
+            int dueSoonCount,
+            int expiringSoonCount,
+            int expiredCount,
+            List<SafeguardAlertItem> alerts) {
     }
 
     public record RegisterSafeguardCommand(
