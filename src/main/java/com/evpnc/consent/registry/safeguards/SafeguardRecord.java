@@ -5,15 +5,22 @@ import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.MonthDay;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Tenant-scoped KVKK transfer safeguard record for a roaming hub (RC-LEGAL-001..003).
+ *
+ * <p>KVKK 5-business-day Board notification deadlines skip weekends and fixed Turkish national
+ * holidays (ulusal bayram ve genel tatiller) in {@code Europe/Istanbul}; movable religious
+ * holidays (Ramazan and Kurban Bayramlari) may be supplied via configuration.
  */
 public record SafeguardRecord(
         UUID safeguardId,
@@ -33,6 +40,14 @@ public record SafeguardRecord(
 
     private static final ZoneId ISTANBUL_ZONE = ZoneId.of("Europe/Istanbul");
     private static final int KVKK_NOTIFICATION_BUSINESS_DAYS = 5;
+    private static final Set<MonthDay> TURKISH_FIXED_PUBLIC_HOLIDAYS = Set.of(
+            MonthDay.of(1, 1),
+            MonthDay.of(4, 23),
+            MonthDay.of(5, 1),
+            MonthDay.of(5, 19),
+            MonthDay.of(7, 15),
+            MonthDay.of(8, 30),
+            MonthDay.of(10, 29));
 
     public SafeguardRecord {
         Objects.requireNonNull(safeguardId, "safeguardId must not be null");
@@ -113,25 +128,47 @@ public record SafeguardRecord(
     }
 
     public Instant notificationDeadline() {
-        return notificationDeadline(KVKK_NOTIFICATION_BUSINESS_DAYS);
+        return notificationDeadline(KVKK_NOTIFICATION_BUSINESS_DAYS, Set.of());
     }
 
     public Instant notificationDeadline(int businessDays) {
-        return addBusinessDays(signedAt, businessDays);
+        return notificationDeadline(businessDays, Set.of());
+    }
+
+    public Instant notificationDeadline(int businessDays, Set<LocalDate> extraHolidays) {
+        return addBusinessDays(signedAt, businessDays, extraHolidays);
     }
 
     public static Instant addBusinessDays(Instant start, int businessDays) {
+        return addBusinessDays(start, businessDays, Set.of());
+    }
+
+    public static Instant addBusinessDays(
+            Instant start,
+            int businessDays,
+            Set<LocalDate> extraHolidays) {
         Objects.requireNonNull(start, "start must not be null");
+        Set<LocalDate> configuredHolidays = extraHolidays == null ? Set.of() : extraHolidays;
         ZonedDateTime cursor = start.atZone(ISTANBUL_ZONE);
         int addedDays = 0;
         while (addedDays < businessDays) {
             cursor = cursor.plusDays(1);
-            DayOfWeek day = cursor.getDayOfWeek();
-            if (day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY) {
+            if (isTurkishBusinessDay(cursor.toLocalDate(), configuredHolidays)) {
                 addedDays++;
             }
         }
         return cursor.toInstant();
+    }
+
+    private static boolean isTurkishBusinessDay(LocalDate date, Set<LocalDate> extraHolidays) {
+        DayOfWeek day = date.getDayOfWeek();
+        if (day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY) {
+            return false;
+        }
+        if (TURKISH_FIXED_PUBLIC_HOLIDAYS.contains(MonthDay.from(date))) {
+            return false;
+        }
+        return !extraHolidays.contains(date);
     }
 
     public boolean isNotificationOverdue(Instant at) {

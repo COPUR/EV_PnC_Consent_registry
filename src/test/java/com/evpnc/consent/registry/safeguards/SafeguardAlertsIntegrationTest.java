@@ -265,6 +265,60 @@ class SafeguardAlertsIntegrationTest {
                 .isGreaterThanOrEqualTo(1.0);
     }
 
+    @Test
+    void alertEvaluationFindsStaleOverdueSafeguardEvenWhenNewerHealthySafeguardsExist() throws Exception {
+        String tenant = uniqueTenant("sfg-stale");
+        Instant now = Instant.now();
+
+        registerSafeguard(
+                tenant,
+                "hubject",
+                now.minus(12, ChronoUnit.DAYS),
+                now.plus(180, ChronoUnit.DAYS));
+
+        String healthyGireve = objectMapper.writeValueAsString(Map.of(
+                "hubId", "gireve",
+                "mechanism", SafeguardMechanism.KVKK_STANDARD_CONTRACT.name(),
+                "contractReference", "SCC-HEALTHY-GIREVE",
+                "status", SafeguardStatus.ACTIVE.name(),
+                "signedAt", now.minus(1, ChronoUnit.DAYS).toString(),
+                "kvkkNotifiedAt", now.toString(),
+                "effectiveFrom", now.minus(1, ChronoUnit.DAYS).toString(),
+                "expiresAt", now.plus(365, ChronoUnit.DAYS).toString()));
+        mockMvc.perform(post("/api/v1/safeguards")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(healthyGireve))
+                .andExpect(status().isCreated());
+
+        String healthyEclearing = objectMapper.writeValueAsString(Map.of(
+                "hubId", "eclearing",
+                "mechanism", SafeguardMechanism.ADEQUACY_DECISION.name(),
+                "contractReference", "ADQ-HEALTHY-ECLEARING",
+                "status", SafeguardStatus.ACTIVE.name(),
+                "signedAt", now.minus(1, ChronoUnit.DAYS).toString(),
+                "effectiveFrom", now.minus(1, ChronoUnit.DAYS).toString(),
+                "expiresAt", now.plus(365, ChronoUnit.DAYS).toString()));
+        mockMvc.perform(post("/api/v1/safeguards")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(healthyEclearing))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/v1/safeguards/alerts")
+                        .queryParam("asOf", now.toString())
+                        .queryParam("limit", "1")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalEvaluated").value(1))
+                .andExpect(jsonPath("$.overdueCount").value(1))
+                .andExpect(jsonPath("$.alerts[0].hubId").value("hubject"))
+                .andExpect(jsonPath("$.alerts[0].alertType").value("NOTIFICATION_OVERDUE"));
+    }
+
     private void registerSafeguard(
             String tenant,
             String hubId,

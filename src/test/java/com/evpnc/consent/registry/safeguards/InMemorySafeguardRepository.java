@@ -3,6 +3,7 @@ package com.evpnc.consent.registry.safeguards;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
@@ -49,6 +50,29 @@ public class InMemorySafeguardRepository implements SafeguardRepository {
         return records.values().stream()
                 .filter(record -> record.tenantId().equals(tenantId))
                 .sorted(Comparator.comparing(SafeguardRecord::updatedAt).reversed()
+                        .thenComparing(SafeguardRecord::hubId))
+                .limit(safeMax)
+                .toList();
+    }
+
+    @Override
+    public List<SafeguardRecord> findAlertCandidates(
+            TenantId tenantId,
+            Instant expiryHorizon,
+            int maxRecords) {
+        Objects.requireNonNull(expiryHorizon, "expiryHorizon must not be null");
+        int safeMax = Math.max(1, maxRecords);
+        return records.values().stream()
+                .filter(record -> record.tenantId().equals(tenantId))
+                .filter(record -> record.status() != SafeguardStatus.REVOKED)
+                .filter(record -> record.status() == SafeguardStatus.EXPIRED
+                        || (record.expiresAt() != null && !record.expiresAt().isAfter(expiryHorizon))
+                        || (record.mechanism() == SafeguardMechanism.KVKK_STANDARD_CONTRACT
+                                && record.kvkkNotifiedAt() == null))
+                .sorted(Comparator.comparing(
+                                SafeguardRecord::expiresAt,
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(SafeguardRecord::signedAt)
                         .thenComparing(SafeguardRecord::hubId))
                 .limit(safeMax)
                 .toList();

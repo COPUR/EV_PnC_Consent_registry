@@ -18,6 +18,8 @@ public interface SafeguardRepository {
 
     List<SafeguardRecord> findByTenantBounded(TenantId tenantId, int maxRecords);
 
+    List<SafeguardRecord> findAlertCandidates(TenantId tenantId, Instant expiryHorizon, int maxRecords);
+
     NotifyResult notifyBoardFiling(NotifyCommand command);
 
     record NotifyCommand(

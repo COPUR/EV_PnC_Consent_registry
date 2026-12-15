@@ -13,13 +13,17 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -52,6 +56,7 @@ public class SafeguardService {
     private final int dueSoonBusinessDays;
     private final int expiryWarningDays;
     private final int maxAlertWindow;
+    private final Set<LocalDate> extraHolidays;
     private final Counter alertEvaluatedCounter;
     private final Counter notifiedCounter;
     private final ConcurrentMap<String, Object> hubLocks = new ConcurrentHashMap<>();
@@ -90,6 +95,28 @@ public class SafeguardService {
                 true, true, 5, 2, 30, 200);
     }
 
+    public SafeguardService(
+            SafeguardRepository safeguardRepository,
+            CatalogueService catalogueService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            Optional<AuditTrailService> auditTrailService,
+            Optional<MeterRegistry> meterRegistry,
+            String safeguardChangedTopic,
+            int outboxMaxAttempts,
+            boolean alertsEnabled,
+            boolean notifyEnabled,
+            int notificationBusinessDays,
+            int dueSoonBusinessDays,
+            int expiryWarningDays,
+            int maxAlertWindow) {
+        this(safeguardRepository, catalogueService, clock, outboxRepository, objectMapper,
+                auditTrailService, meterRegistry, safeguardChangedTopic, outboxMaxAttempts,
+                alertsEnabled, notifyEnabled, notificationBusinessDays, dueSoonBusinessDays,
+                expiryWarningDays, maxAlertWindow, "");
+    }
+
     @Autowired
     public SafeguardService(
             SafeguardRepository safeguardRepository,
@@ -107,7 +134,8 @@ public class SafeguardService {
             @Value("${registry.safeguard.notification-business-days:5}") int notificationBusinessDays,
             @Value("${registry.safeguard.due-soon-business-days:2}") int dueSoonBusinessDays,
             @Value("${registry.safeguard.expiry-warning-days:30}") int expiryWarningDays,
-            @Value("${registry.safeguard.max-alert-window:200}") int maxAlertWindow) {
+            @Value("${registry.safeguard.max-alert-window:200}") int maxAlertWindow,
+            @Value("${registry.safeguard.extra-holidays:}") String extraHolidaysCsv) {
         this.safeguardRepository = Objects.requireNonNull(
                 safeguardRepository,
                 "safeguardRepository must not be null");
@@ -127,6 +155,7 @@ public class SafeguardService {
         this.dueSoonBusinessDays = Math.max(0, dueSoonBusinessDays);
         this.expiryWarningDays = Math.max(1, expiryWarningDays);
         this.maxAlertWindow = Math.max(1, maxAlertWindow);
+        this.extraHolidays = parseHolidays(extraHolidaysCsv);
         this.alertEvaluatedCounter = (meterRegistry != null && meterRegistry.isPresent())
                 ? Counter.builder("consent.safeguard.alert.evaluated").register(meterRegistry.get())
                 : null;
@@ -283,7 +312,11 @@ public class SafeguardService {
         int boundedLimit = limit == null
                 ? maxAlertWindow
                 : Math.min(Math.max(1, limit), maxAlertWindow);
-        List<SafeguardRecord> records = safeguardRepository.findByTenantBounded(tenantId, boundedLimit);
+        Instant expiryHorizon = effectiveAsOf.plus(expiryWarningDays, ChronoUnit.DAYS);
+        Instant dueSoonHorizon = SafeguardRecord.addBusinessDays(
+                effectiveAsOf, dueSoonBusinessDays, extraHolidays);
+        List<SafeguardRecord> records = safeguardRepository.findAlertCandidates(
+                tenantId, expiryHorizon, boundedLimit);
 
         List<SafeguardAlertItem> alerts = new ArrayList<>();
         int overdueCount = 0;
@@ -291,14 +324,11 @@ public class SafeguardService {
         int expiringSoonCount = 0;
         int expiredCount = 0;
 
-        Instant expiryHorizon = effectiveAsOf.plus(expiryWarningDays, ChronoUnit.DAYS);
-        Instant dueSoonHorizon = SafeguardRecord.addBusinessDays(effectiveAsOf, dueSoonBusinessDays);
-
         for (SafeguardRecord record : records) {
             if (record.status() == SafeguardStatus.REVOKED) {
                 continue;
             }
-            Instant deadline = record.notificationDeadline(notificationBusinessDays);
+            Instant deadline = record.notificationDeadline(notificationBusinessDays, extraHolidays);
             boolean expired = record.status() == SafeguardStatus.EXPIRED
                     || (record.expiresAt() != null && !effectiveAsOf.isBefore(record.expiresAt()));
             if (expired) {
@@ -456,6 +486,20 @@ public class SafeguardService {
                     "DOMESTIC_TR safeguard is not approved for cross-border hub: " + hub.hubId());
         }
         return new SafeguardAssessment(record, null, null);
+    }
+
+    private static Set<LocalDate> parseHolidays(String extraHolidaysCsv) {
+        if (extraHolidaysCsv == null || extraHolidaysCsv.isBlank()) {
+            return Set.of();
+        }
+        Set<LocalDate> holidays = new HashSet<>();
+        for (String token : extraHolidaysCsv.split(",")) {
+            String trimmed = token.trim();
+            if (!trimmed.isEmpty()) {
+                holidays.add(LocalDate.parse(trimmed));
+            }
+        }
+        return Collections.unmodifiableSet(holidays);
     }
 
     public record SafeguardAssessment(

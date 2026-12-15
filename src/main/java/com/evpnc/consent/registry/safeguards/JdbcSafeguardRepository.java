@@ -5,6 +5,8 @@ import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
@@ -74,6 +76,20 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
         int safeMax = Math.max(1, maxRecords);
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> repository.findByOrderByUpdatedAtDescHubIdAsc(PageRequest.of(0, safeMax)).stream()
+                        .map(entity -> toDomain(tenantId, entity))
+                        .toList());
+    }
+
+    @Override
+    public List<SafeguardRecord> findAlertCandidates(
+            TenantId tenantId,
+            Instant expiryHorizon,
+            int maxRecords) {
+        Objects.requireNonNull(expiryHorizon, "expiryHorizon must not be null");
+        int safeMax = Math.max(1, maxRecords);
+        OffsetDateTime horizonTs = JdbcTimeMapper.toOffsetDateTime(expiryHorizon);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> repository.findAlertCandidates(horizonTs, safeMax).stream()
                         .map(entity -> toDomain(tenantId, entity))
                         .toList());
     }

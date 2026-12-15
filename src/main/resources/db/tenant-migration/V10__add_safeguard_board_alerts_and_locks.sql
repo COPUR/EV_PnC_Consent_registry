@@ -11,8 +11,8 @@ CREATE TABLE IF NOT EXISTS safeguard_notify_idempotency_entries (
     hub_id VARCHAR(128) NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_safeguard_records_status_updated
-    ON safeguard_records (status, updated_at DESC, hub_id ASC);
+CREATE INDEX IF NOT EXISTS idx_safeguard_records_alert_expiry
+    ON safeguard_records (status, expires_at ASC, signed_at ASC, hub_id ASC);
 
-CREATE INDEX IF NOT EXISTS idx_safeguard_records_expires_at
-    ON safeguard_records (expires_at);
+CREATE INDEX IF NOT EXISTS idx_safeguard_records_alert_notify
+    ON safeguard_records (mechanism, kvkk_notified_at, status);

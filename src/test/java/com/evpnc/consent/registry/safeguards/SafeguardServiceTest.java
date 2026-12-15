@@ -10,9 +10,11 @@ import com.evpnc.consent.registry.tenancy.TenantId;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -101,5 +103,58 @@ class SafeguardServiceTest {
                 .hasFieldOrPropertyWithValue("errorCode", "SAFEGUARD_EXPIRED");
 
         assertThat(safeguardRepo.findByTenantBounded(TENANT, 1)).hasSize(1);
+    }
+
+    @Test
+    void skipsWeekendsTurkishPublicHolidaysAndConfiguredExtraHolidays() {
+        Instant signedBeforeApril23 = Instant.parse("2026-04-20T07:00:00Z"); // 10:00 Europe/Istanbul
+        Instant expectedWithApril23Skipped = Instant.parse("2026-04-28T07:00:00Z");
+        Instant actualDeadline = SafeguardRecord.addBusinessDays(signedBeforeApril23, 5);
+        assertThat(actualDeadline).isEqualTo(expectedWithApril23Skipped);
+
+        Set<LocalDate> movableHolidays = Set.of(LocalDate.of(2026, 4, 24));
+        Instant expectedWithExtraHoliday = Instant.parse("2026-04-29T07:00:00Z");
+        Instant actualWithExtra = SafeguardRecord.addBusinessDays(
+                signedBeforeApril23, 5, movableHolidays);
+        assertThat(actualWithExtra).isEqualTo(expectedWithExtraHoliday);
+
+        Instant fixedNow = Instant.parse("2026-04-28T07:00:01Z");
+        Clock fixedClock = Clock.fixed(fixedNow, ZoneOffset.UTC);
+        InMemorySafeguardRepository safeguardRepo = new InMemorySafeguardRepository();
+        SafeguardService holidayService = new SafeguardService(
+                safeguardRepo,
+                new CatalogueService(new InMemoryCatalogueRepository(), fixedClock),
+                fixedClock,
+                Optional.empty(),
+                Optional.of(new ObjectMapper()),
+                Optional.empty(),
+                Optional.empty(),
+                "ev.consent.safeguard-changed.v1",
+                0,
+                true,
+                true,
+                5,
+                2,
+                30,
+                200,
+                "2026-04-24");
+        safeguardRepo.save(new SafeguardRecord(
+                UUID.randomUUID(),
+                TENANT,
+                "hubject",
+                "DE",
+                SafeguardMechanism.KVKK_STANDARD_CONTRACT,
+                "SCC-HOLIDAY",
+                SafeguardStatus.ACTIVE,
+                signedBeforeApril23,
+                null,
+                null,
+                signedBeforeApril23,
+                fixedNow.plus(90, ChronoUnit.DAYS),
+                signedBeforeApril23,
+                1));
+        SafeguardService.SafeguardAlertReport report = holidayService.evaluateAlerts(TENANT, fixedNow, 10);
+        assertThat(report.overdueCount()).isZero();
+        assertThat(report.dueSoonCount()).isEqualTo(1);
     }
 }
