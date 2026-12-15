@@ -8,6 +8,7 @@ import com.evpnc.consent.registry.notices.NoticeService;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.outbox.OutboxRepository;
 import com.evpnc.consent.registry.outbox.OutboxSupport;
+import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
@@ -39,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -68,6 +70,7 @@ public class GrantService {
     private final boolean materialReconfirmationEnabled;
     private final int maxReconfirmationScanGrants;
     private final Counter grantReconfirmedCounter;
+    private final TenantSchemaExecutor schemaExecutor;
     private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
     private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
 
@@ -104,7 +107,7 @@ public class GrantService {
             int outboxMaxAttempts) {
         this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
                 propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
-                objectMapper, Optional.empty(), grantChangedTopic, grantEventLoggedTopic,
+                objectMapper, Optional.empty(), Optional.empty(), grantChangedTopic, grantEventLoggedTopic,
                 outboxMaxAttempts, true, 100);
     }
 
@@ -114,6 +117,7 @@ public class GrantService {
             PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
             Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper, Optional<MeterRegistry> meterRegistry,
+            Optional<TenantSchemaExecutor> schemaExecutor,
             @Value("${registry.kafka.topics.grant-changed:ev.consent.grant-changed.v1}") String grantChangedTopic,
             @Value("${registry.kafka.topics.grant-event-logged:ev.consent.grant-event-logged.v1}")
             String grantEventLoggedTopic,
@@ -142,6 +146,7 @@ public class GrantService {
         this.grantReconfirmedCounter = (meterRegistry != null && meterRegistry.isPresent())
                 ? Counter.builder("consent.rights.grant.reconfirmed").register(meterRegistry.get())
                 : null;
+        this.schemaExecutor = schemaExecutor != null ? schemaExecutor.orElse(null) : null;
     }
 
     public CreateGrantResult createGrant(CreateGrantCommand command) {
@@ -570,6 +575,7 @@ public class GrantService {
         return List.copyOf(pending);
     }
 
+    @Transactional
     public ConsentGrant reconfirmGrant(ReconfirmGrantCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         Objects.requireNonNull(command.grantId(), "grantId must not be null");
@@ -602,8 +608,20 @@ public class GrantService {
             }
         }
 
+        if (schemaExecutor != null) {
+            return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), "grant_reconfirm", () ->
+                    reconfirmGrantLocked(command, normalizedKey, fingerprint));
+        }
         Object stripe = grantLockStripes[Math.floorMod(command.grantId().hashCode(), grantLockStripes.length)];
         synchronized (stripe) {
+            return reconfirmGrantLocked(command, normalizedKey, fingerprint);
+        }
+    }
+
+    private ConsentGrant reconfirmGrantLocked(
+            ReconfirmGrantCommand command,
+            String normalizedKey,
+            String fingerprint) {
             ConsentGrant existing = requireByTenantAndId(command.tenantId(), command.grantId());
             tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
             Instant now = clock.instant();
@@ -706,7 +724,6 @@ public class GrantService {
                 grantReconfirmedCounter.increment();
             }
             return reconfirmed;
-        }
     }
 
     private static String resolveScopedDriverRef(PrincipalContext principal, String requestedDriverRef) {

@@ -188,12 +188,42 @@ class RightsScaleBudgetIntegrationTest {
                         .header("X-Principal-Role", "DRIVER")
                         .header("X-Principal-Id", "drv_scale_01"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.truncated").value(false))
                 .andExpect(jsonPath("$.grants.length()").value(25))
                 .andExpect(jsonPath("$.receipts.length()").value(25))
                 .andExpect(jsonPath("$.pendingReconfirmations.length()").value(13));
         long exportLatencyMs = (System.nanoTime() - exportStartNs) / 1_000_000L;
         assertThat(rightsRepoCallCounter.get()).isLessThanOrEqualTo(maxQueriesPerExport);
         assertThat(exportLatencyMs).isLessThanOrEqualTo(maxOperationLatencyMs);
+
+        mockMvc.perform(get("/api/v1/rights/requests/" + requestId + "/export")
+                        .queryParam("page", "0")
+                        .queryParam("size", "10")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_scale_01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(0))
+                .andExpect(jsonPath("$.pageSize").value(10))
+                .andExpect(jsonPath("$.hasMore").value(true))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.nextPage").value(1))
+                .andExpect(jsonPath("$.grants.length()").value(10))
+                .andExpect(jsonPath("$.receipts.length()").value(10));
+
+        mockMvc.perform(get("/api/v1/rights/requests/" + requestId + "/export")
+                        .queryParam("page", "2")
+                        .queryParam("size", "10")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_scale_01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(2))
+                .andExpect(jsonPath("$.hasMore").value(false))
+                .andExpect(jsonPath("$.truncated").value(false))
+                .andExpect(jsonPath("$.grants.length()").value(5))
+                .andExpect(jsonPath("$.receipts.length()").value(5));
 
         rightsRepoCallCounter.set(0);
         long slaStartNs = System.nanoTime();

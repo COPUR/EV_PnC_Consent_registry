@@ -18,6 +18,8 @@ public interface GrantRepository {
 
     List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults);
 
+    PagedGrants findPagedByTenantAndDriver(TenantId tenantId, String driverRef, int page, int size);
+
     List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults);
 
     List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId);
@@ -37,5 +39,8 @@ public interface GrantRepository {
     List<GrantRevokedEvent> findRevocationEventsByTenant(TenantId tenantId);
 
     record IdempotencyEntry(String fingerprint, UUID grantId) {
+    }
+
+    record PagedGrants(List<ConsentGrant> grants, boolean hasMore) {
     }
 }

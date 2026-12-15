@@ -79,7 +79,7 @@ public class DecisionService {
                 tenantScopeService,
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        this.noticeService = noticeService != null ? noticeService.orElse(null) : null;
+        this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null").orElse(null);
         this.blockEvaluationOnMaterialNotice = blockEvaluationOnMaterialNotice;
     }
 

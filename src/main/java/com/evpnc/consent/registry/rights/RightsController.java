@@ -112,10 +112,12 @@ public class RightsController {
     @GetMapping("/{requestId}/export")
     public ResponseEntity<RightsService.RightsExportPayload> exportRightsData(
             @RequestHeader HttpHeaders headers,
-            @PathVariable UUID requestId) {
+            @PathVariable UUID requestId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         RightsService.RightsExportPayload payload = rightsService.exportRightsData(
-                scope.tenantId(), scope.principal(), requestId);
+                scope.tenantId(), scope.principal(), requestId, page, size);
         return ResponseEntity.ok()
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(payload);

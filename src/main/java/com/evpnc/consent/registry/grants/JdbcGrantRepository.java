@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -83,12 +84,22 @@ public class JdbcGrantRepository implements GrantRepository {
 
     @Override
     public List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        return findPagedByTenantAndDriver(tenantId, driverRef, 0, maxResults).grants();
+    }
+
+    @Override
+    public PagedGrants findPagedByTenantAndDriver(TenantId tenantId, String driverRef, int page, int size) {
         String driver = driverRef.trim();
-        int boundedLimit = Math.max(1, maxResults);
-        return schemaExecutor.executeInTenantSchema(tenantId,
-                () -> grantRepository.findByDriverRefOrderByCreatedSequenceDesc(
-                                driver, PageRequest.of(0, boundedLimit)).stream()
-                        .map(entity -> toDomain(tenantId, entity)).toList());
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, size);
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> {
+            Slice<ConsentGrantEntity> slice = grantRepository.findByDriverRefOrderByCreatedSequenceDesc(
+                    driver, PageRequest.of(safePage, safeSize));
+            List<ConsentGrant> pageItems = slice.getContent().stream()
+                    .map(entity -> toDomain(tenantId, entity))
+                    .toList();
+            return new PagedGrants(pageItems, slice.hasNext());
+        });
     }
 
     @Override

@@ -49,15 +49,26 @@ public class InMemoryGrantRepository implements GrantRepository {
 
     @Override
     public List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        return findPagedByTenantAndDriver(tenantId, driverRef, 0, maxResults).grants();
+    }
+
+    @Override
+    public PagedGrants findPagedByTenantAndDriver(TenantId tenantId, String driverRef, int page, int size) {
         String normalizedDriver = driverRef.trim();
-        int boundedLimit = Math.max(1, maxResults);
-        return grants.values().stream()
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, size);
+        long offset = (long) safePage * safeSize;
+        List<ConsentGrant> fetched = grants.values().stream()
                 .filter(entry -> entry.grant().tenantId().equals(tenantId)
                         && entry.grant().driverRef().equals(normalizedDriver))
                 .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
-                .limit(boundedLimit)
+                .skip(offset)
+                .limit(safeSize + 1L)
                 .map(StoredGrant::grant)
                 .toList();
+        boolean hasMore = fetched.size() > safeSize;
+        List<ConsentGrant> pageItems = hasMore ? fetched.subList(0, safeSize) : fetched;
+        return new PagedGrants(List.copyOf(pageItems), hasMore);
     }
 
     @Override

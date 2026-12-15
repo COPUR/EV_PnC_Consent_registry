@@ -223,16 +223,37 @@ public class RightsService {
     }
 
     public RightsExportPayload exportRightsData(TenantId tenantId, PrincipalContext principal, UUID requestId) {
+        return exportRightsData(tenantId, principal, requestId, 0, maxExportGrants);
+    }
+
+    public RightsExportPayload exportRightsData(
+            TenantId tenantId,
+            PrincipalContext principal,
+            UUID requestId,
+            Integer page,
+            Integer size) {
         Objects.requireNonNull(requestId, "requestId must not be null");
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         RightsRequest request = requireByTenantAndId(tenantId, requestId);
         tenantScopeService.assertPrincipalCanActForDriver(principal, request.driverRef());
+        int safePage = page == null ? 0 : Math.max(0, page);
+        int requestedSize = size == null ? maxExportGrants : Math.max(1, size);
+        int boundedSize = Math.min(requestedSize, maxExportGrants);
         Instant now = clock.instant();
-        List<ConsentGrant> driverGrants = grantRepository != null
-                ? grantRepository.findRecentByTenantAndDriver(tenantId, request.driverRef(), maxExportGrants)
-                : grantService.listGrants(tenantId, principal, request.driverRef(), null).stream()
-                        .limit(maxExportGrants)
-                        .toList();
+        List<ConsentGrant> driverGrants;
+        boolean hasMore;
+        if (grantRepository != null) {
+            GrantRepository.PagedGrants paged = grantRepository.findPagedByTenantAndDriver(
+                    tenantId, request.driverRef(), safePage, boundedSize);
+            driverGrants = paged.grants();
+            hasMore = paged.hasMore();
+        } else {
+            List<ConsentGrant> allGrants = grantService.listGrants(tenantId, principal, request.driverRef(), null);
+            int from = Math.min(safePage * boundedSize, allGrants.size());
+            int to = Math.min(from + boundedSize, allGrants.size());
+            driverGrants = allGrants.subList(from, to);
+            hasMore = to < allGrants.size();
+        }
         List<ConsentReceipt> receipts = List.of();
         if (receiptService != null && !driverGrants.isEmpty()) {
             List<UUID> latestReceiptIds = driverGrants.stream()
@@ -258,6 +279,11 @@ public class RightsService {
                 now,
                 RightsRequest.TARGET_SLA.toDays(),
                 RightsRequest.LEGAL_SLA.toDays(),
+                safePage,
+                boundedSize,
+                hasMore,
+                hasMore,
+                hasMore ? safePage + 1 : null,
                 List.copyOf(driverGrants),
                 List.copyOf(receipts),
                 pendingReconfirmations);
@@ -533,6 +559,11 @@ public class RightsService {
             Instant exportedAt,
             long targetSlaDays,
             long legalMaxSlaDays,
+            int page,
+            int pageSize,
+            boolean hasMore,
+            boolean truncated,
+            Integer nextPage,
             List<ConsentGrant> grants,
             List<ConsentReceipt> receipts,
             List<GrantService.PendingReconfirmationItem> pendingReconfirmations) {
