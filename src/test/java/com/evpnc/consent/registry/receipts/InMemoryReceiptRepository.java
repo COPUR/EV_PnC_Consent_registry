@@ -2,10 +2,13 @@ package com.evpnc.consent.registry.receipts;
 
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -44,6 +47,25 @@ public class InMemoryReceiptRepository implements ReceiptRepository {
     public List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId) {
         List<ConsentReceipt> entries = receiptsByGrant.get(new TenantGrantKey(tenantId, grantId));
         return entries == null ? List.of() : entries;
+    }
+
+    @Override
+    public List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds) {
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> wanted = new HashSet<>(receiptIds);
+        List<ConsentReceipt> matches = new ArrayList<>();
+        receiptsByGrant.forEach((key, list) -> {
+            if (key.tenantId().equals(tenantId)) {
+                for (ConsentReceipt receipt : list) {
+                    if (wanted.contains(receipt.receiptId())) {
+                        matches.add(receipt);
+                    }
+                }
+            }
+        });
+        return List.copyOf(matches);
     }
 
     private record TenantGrantKey(TenantId tenantId, UUID grantId) {

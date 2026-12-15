@@ -273,6 +273,130 @@ class NoticesIntegrationTest {
         assertThat(noticeService.verifyNoticeHash(tampered)).isFalse();
     }
 
+    @Test
+    void materialNoticeUpdateFlagsDriverGrantsForReconfirmationAndBlocksPdpUntilReconfirmed()
+            throws Exception {
+        String tenant = uniqueTenant("notice-reconfirm");
+        registerActiveSafeguard(tenant, "hubject");
+
+        MvcResult grantRes = mockMvc.perform(post("/api/v1/grants")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_reconfirm_01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_reconfirm_01",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC",
+                                "language", "tr"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        JsonNode createdGrant = objectMapper.readTree(grantRes.getResponse().getContentAsString());
+        String grantId = createdGrant.get("grantId").asString();
+        assertThat(createdGrant.get("noticeVersion").asString()).isEqualTo("v1.0.0");
+
+        mockMvc.perform(post("/api/v1/decisions/evaluate")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_reconfirm_01",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("PERMIT"));
+
+        MvcResult publishedRes = mockMvc.perform(post("/api/v1/notices")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .header("X-Principal-Id", "dpo_notice_01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "purposeCode", "ROAMING_TOKEN_SYNC",
+                                "noticeVersion", "v2.0.0",
+                                "language", "tr",
+                                "title", "Updated Roaming Notice",
+                                "content", "Materially expanded cross-border processor disclosures.",
+                                "materialChange", true))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.materialChange").value(true))
+                .andReturn();
+        String newNoticeId = objectMapper.readTree(publishedRes.getResponse().getContentAsString())
+                .get("noticeId").asString();
+
+        mockMvc.perform(get("/api/v1/grants/reconfirmations")
+                        .queryParam("driverRef", "drv_reconfirm_01")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_intruder_99"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
+        mockMvc.perform(get("/api/v1/grants/reconfirmations")
+                        .queryParam("driverRef", "drv_reconfirm_01")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_reconfirm_01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.driverRef").value("drv_reconfirm_01"))
+                .andExpect(jsonPath("$.pendingCount").value(1))
+                .andExpect(jsonPath("$.grants[0].grantId").value(grantId))
+                .andExpect(jsonPath("$.grants[0].activeNoticeId").value(newNoticeId))
+                .andExpect(jsonPath("$.grants[0].grantedNoticeVersion").value("v1.0.0"))
+                .andExpect(jsonPath("$.grants[0].activeNoticeVersion").value("v2.0.0"))
+                .andExpect(jsonPath("$.grants[0].materialChange").value(true));
+
+        mockMvc.perform(post("/api/v1/decisions/evaluate")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_reconfirm_01",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("DENY"))
+                .andExpect(jsonPath("$.reasonCode").value("MATERIAL_NOTICE_RECONFIRMATION_REQUIRED"));
+
+        mockMvc.perform(post("/api/v1/grants/" + grantId + "/reconfirm")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_intruder_99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedNoticeVersion\":\"v2.0.0\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
+        String idemKey = "idem-reconfirm-" + UUID.randomUUID();
+        mockMvc.perform(post("/api/v1/grants/" + grantId + "/reconfirm")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_reconfirm_01")
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedNoticeVersion\":\"v2.0.0\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", "\"v2\""))
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.noticeVersion").value("v2.0.0"));
+
+        mockMvc.perform(get("/api/v1/grants/reconfirmations")
+                        .queryParam("driverRef", "drv_reconfirm_01")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_reconfirm_01"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingCount").value(0));
+
+        mockMvc.perform(post("/api/v1/decisions/evaluate")
+                        .header("X-Tenant-Id", tenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_reconfirm_01",
+                                "hubId", "hubject",
+                                "purposeCode", "ROAMING_TOKEN_SYNC"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("PERMIT"));
+    }
+
     private void registerActiveSafeguard(String tenant, String hubId) throws Exception {
         Instant now = Instant.now();
         String payload = objectMapper.writeValueAsString(Map.of(

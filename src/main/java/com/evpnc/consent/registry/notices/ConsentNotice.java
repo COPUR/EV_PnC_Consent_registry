@@ -23,7 +23,25 @@ public record ConsentNotice(
         NoticeStatus status,
         String publishedBy,
         Instant publishedAt,
-        Instant updatedAt) {
+        Instant updatedAt,
+        boolean materialChange) {
+
+    public ConsentNotice(
+            UUID noticeId,
+            TenantId tenantId,
+            String purposeCode,
+            String noticeVersion,
+            String language,
+            String title,
+            String content,
+            String contentHash,
+            NoticeStatus status,
+            String publishedBy,
+            Instant publishedAt,
+            Instant updatedAt) {
+        this(noticeId, tenantId, purposeCode, noticeVersion, language, title, content,
+                contentHash, status, publishedBy, publishedAt, updatedAt, false);
+    }
 
     public ConsentNotice {
         Objects.requireNonNull(noticeId, "noticeId must not be null");
@@ -94,7 +112,8 @@ public record ConsentNotice(
                 nextStatus,
                 publishedBy,
                 publishedAt,
-                changedAt);
+                changedAt,
+                materialChange);
     }
 
     public ConsentNotice forTenant(TenantId targetTenant) {
@@ -110,6 +129,7 @@ public record ConsentNotice(
                 status,
                 publishedBy,
                 publishedAt,
-                updatedAt);
+                updatedAt,
+                materialChange);
     }
 }

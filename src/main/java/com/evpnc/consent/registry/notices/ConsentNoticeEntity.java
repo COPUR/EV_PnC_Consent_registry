@@ -16,5 +16,6 @@ public record ConsentNoticeEntity(
         @Column("title") String title, @Column("content") String content,
         @Column("content_hash") String contentHash, @Column("status") String status,
         @Column("published_by") String publishedBy, @Column("published_at") OffsetDateTime publishedAt,
-        @Column("updated_at") OffsetDateTime updatedAt, @Column("created_sequence") long createdSequence) {
+        @Column("updated_at") OffsetDateTime updatedAt, @Column("material_change") boolean materialChange,
+        @Column("created_sequence") long createdSequence) {
 }

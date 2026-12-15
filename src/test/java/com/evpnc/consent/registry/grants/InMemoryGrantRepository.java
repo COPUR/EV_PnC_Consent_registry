@@ -48,6 +48,44 @@ public class InMemoryGrantRepository implements GrantRepository {
     }
 
     @Override
+    public List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        return findPagedByTenantAndDriver(tenantId, driverRef, 0, maxResults).grants();
+    }
+
+    @Override
+    public PagedGrants findPagedByTenantAndDriver(TenantId tenantId, String driverRef, int page, int size) {
+        String normalizedDriver = driverRef.trim();
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, size);
+        long offset = (long) safePage * safeSize;
+        List<ConsentGrant> fetched = grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId)
+                        && entry.grant().driverRef().equals(normalizedDriver))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .skip(offset)
+                .limit(safeSize + 1L)
+                .map(StoredGrant::grant)
+                .toList();
+        boolean hasMore = fetched.size() > safeSize;
+        List<ConsentGrant> pageItems = hasMore ? fetched.subList(0, safeSize) : fetched;
+        return new PagedGrants(List.copyOf(pageItems), hasMore);
+    }
+
+    @Override
+    public List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        String normalizedDriver = driverRef.trim();
+        int boundedLimit = Math.max(1, maxResults);
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId)
+                        && entry.grant().driverRef().equals(normalizedDriver)
+                        && entry.grant().status() == GrantStatus.ACTIVE)
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .limit(boundedLimit)
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
     public List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId) {
         String normalizedDriver = driverRef.trim();
         String normalizedHub = hubId.trim().toLowerCase(Locale.ROOT);

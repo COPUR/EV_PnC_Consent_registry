@@ -85,7 +85,8 @@ public class NoticeController {
                         request.title(),
                         request.content(),
                         request.contentHash(),
-                        idempotencyKey));
+                        idempotencyKey,
+                        request.materialChange()));
         ConsentNotice notice = result.notice();
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status)
@@ -101,7 +102,8 @@ public class NoticeController {
             String language,
             String title,
             String content,
-            String contentHash) {
+            String contentHash,
+            Boolean materialChange) {
     }
 
     public record NoticeResponse(
@@ -113,6 +115,7 @@ public class NoticeController {
             String title,
             String content,
             String contentHash,
+            boolean materialChange,
             NoticeStatus status,
             String publishedBy,
             Instant publishedAt,
@@ -128,6 +131,7 @@ public class NoticeController {
                     notice.title(),
                     notice.content(),
                     notice.contentHash(),
+                    notice.materialChange(),
                     notice.status(),
                     notice.publishedBy(),
                     notice.publishedAt(),

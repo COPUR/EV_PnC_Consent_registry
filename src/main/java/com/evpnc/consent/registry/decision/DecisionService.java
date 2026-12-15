@@ -6,6 +6,8 @@ import com.evpnc.consent.registry.catalogue.RoamingHub;
 import com.evpnc.consent.registry.grants.ConsentGrant;
 import com.evpnc.consent.registry.grants.GrantService;
 import com.evpnc.consent.registry.grants.GrantStatus;
+import com.evpnc.consent.registry.notices.ConsentNotice;
+import com.evpnc.consent.registry.notices.NoticeService;
 import com.evpnc.consent.registry.safeguards.SafeguardMechanism;
 import com.evpnc.consent.registry.safeguards.SafeguardRecord;
 import com.evpnc.consent.registry.safeguards.SafeguardService;
@@ -24,6 +26,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
@@ -42,6 +46,8 @@ public class DecisionService {
     private final DecisionAuditRepository auditRepository;
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
+    private final NoticeService noticeService;
+    private final boolean blockEvaluationOnMaterialNotice;
 
     public DecisionService(
             GrantService grantService,
@@ -50,6 +56,21 @@ public class DecisionService {
             DecisionAuditRepository auditRepository,
             TenantScopeService tenantScopeService,
             Clock clock) {
+        this(grantService, catalogueService, safeguardService, auditRepository, tenantScopeService, clock,
+                Optional.empty(), false);
+    }
+
+    @Autowired
+    public DecisionService(
+            GrantService grantService,
+            CatalogueService catalogueService,
+            SafeguardService safeguardService,
+            DecisionAuditRepository auditRepository,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<NoticeService> noticeService,
+            @Value("${registry.rights.block-evaluation-on-material-notice:true}")
+            boolean blockEvaluationOnMaterialNotice) {
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService must not be null");
         this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService must not be null");
@@ -58,6 +79,8 @@ public class DecisionService {
                 tenantScopeService,
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null").orElse(null);
+        this.blockEvaluationOnMaterialNotice = blockEvaluationOnMaterialNotice;
     }
 
     public DecisionResult evaluate(EvaluateDecisionCommand command) {
@@ -205,6 +228,31 @@ public class DecisionService {
                     grant.safeguardId(),
                     correlationId,
                     now);
+        }
+
+        if (blockEvaluationOnMaterialNotice && noticeService != null) {
+            Optional<ConsentNotice> activeNotice = noticeService.findActiveNotice(
+                    tenantId, purpose.purposeCode(), grant.language());
+            if (activeNotice.isPresent()) {
+                ConsentNotice notice = activeNotice.get();
+                if (notice.materialChange()
+                        && (!grant.noticeVersion().equals(notice.noticeVersion())
+                                || !grant.noticeContentHash().equals(notice.contentHash()))) {
+                    return deny(
+                            tenantId,
+                            driverRef,
+                            hub.hubId(),
+                            purpose.purposeCode(),
+                            evaluatedCategories,
+                            DecisionReasonCode.MATERIAL_NOTICE_RECONFIRMATION_REQUIRED,
+                            "Material privacy notice update " + notice.noticeVersion()
+                                    + " requires driver re-confirmation",
+                            grant.grantId(),
+                            grant.safeguardId(),
+                            correlationId,
+                            now);
+                }
+            }
         }
 
         if (!requestedCategories.isEmpty()) {

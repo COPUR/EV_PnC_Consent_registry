@@ -5,6 +5,7 @@ import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -137,6 +138,14 @@ public class ReceiptService {
                     "No consent receipt found for grant " + grantId + " in tenant scope");
         }
         return receipts;
+    }
+
+    public List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds) {
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return List.of();
+        }
+        return receiptRepository.findByTenantAndIds(tenantId, receiptIds);
     }
 
     private static String resolveAuthContext(String sourceChannel) {

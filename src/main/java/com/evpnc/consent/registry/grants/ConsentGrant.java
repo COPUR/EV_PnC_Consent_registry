@@ -141,4 +141,53 @@ public record ConsentGrant(
                 initiatedBy,
                 revokedTimestamp);
     }
+
+    public ConsentGrant reconfirm(
+            String nextNoticeVersion,
+            String nextNoticeContentHash,
+            ConsentSource nextSource,
+            CollectionMethod nextCollectionMethod,
+            String nextLanguage,
+            UUID nextReceiptId,
+            Instant changedAt) {
+        if (nextNoticeVersion == null || nextNoticeVersion.isBlank()) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "NOTICE_VERSION_MISSING",
+                    "noticeVersion must not be blank");
+        }
+        if (nextNoticeContentHash == null || nextNoticeContentHash.isBlank()) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "NOTICE_HASH_MISSING",
+                    "noticeContentHash must not be blank");
+        }
+        Objects.requireNonNull(nextReceiptId, "nextReceiptId must not be null");
+        Objects.requireNonNull(changedAt, "changedAt must not be null");
+        return new ConsentGrant(
+                grantId,
+                tenantId,
+                version + 1,
+                driverRef,
+                hubId,
+                purposeCode,
+                dataCategories,
+                GrantStatus.ACTIVE,
+                legalBasis,
+                nextNoticeVersion.trim(),
+                nextNoticeContentHash.trim().toLowerCase(Locale.ROOT),
+                safeguardId,
+                safeguardMechanism,
+                nextSource != null ? nextSource : source,
+                nextCollectionMethod != null ? nextCollectionMethod : collectionMethod,
+                (nextLanguage == null || nextLanguage.isBlank()) ? language : nextLanguage.trim(),
+                nextReceiptId,
+                grantedAt,
+                expiresAt,
+                null,
+                null,
+                null,
+                null,
+                changedAt);
+    }
 }

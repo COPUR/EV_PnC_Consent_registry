@@ -5,6 +5,7 @@ import com.evpnc.consent.registry.catalogue.ConsentPurpose;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.outbox.OutboxRepository;
 import com.evpnc.consent.registry.outbox.OutboxSupport;
+import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.shared.CanonicalNoticeHasher;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
@@ -12,6 +13,8 @@ import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -25,6 +28,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -45,6 +49,8 @@ public class NoticeService {
     private final ObjectMapper objectMapper;
     private final String noticePublishedTopic;
     private final int outboxMaxAttempts;
+    private final Counter materialNoticePublishedCounter;
+    private final TenantSchemaExecutor schemaExecutor;
     private final ConcurrentMap<String, Object> tenantLocks = new ConcurrentHashMap<>();
 
     public NoticeService(
@@ -53,7 +59,20 @@ public class NoticeService {
             TenantScopeService tenantScopeService,
             Clock clock) {
         this(noticeRepository, catalogueService, tenantScopeService, clock, Optional.empty(), Optional.empty(),
-                DEFAULT_NOTICE_PUBLISHED_TOPIC, 0);
+                Optional.empty(), Optional.empty(), DEFAULT_NOTICE_PUBLISHED_TOPIC, 0);
+    }
+
+    public NoticeService(
+            NoticeRepository noticeRepository,
+            CatalogueService catalogueService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            String noticePublishedTopic,
+            int outboxMaxAttempts) {
+        this(noticeRepository, catalogueService, tenantScopeService, clock, outboxRepository, objectMapper,
+                Optional.empty(), Optional.empty(), noticePublishedTopic, outboxMaxAttempts);
     }
 
     @Autowired
@@ -64,6 +83,8 @@ public class NoticeService {
             Clock clock,
             Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
+            Optional<MeterRegistry> meterRegistry,
+            Optional<TenantSchemaExecutor> schemaExecutor,
             @Value("${registry.kafka.topics.notice-published:ev.consent.notice-published.v1}")
             String noticePublishedTopic,
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
@@ -78,6 +99,10 @@ public class NoticeService {
         this.noticePublishedTopic = (noticePublishedTopic == null || noticePublishedTopic.isBlank())
                 ? DEFAULT_NOTICE_PUBLISHED_TOPIC : noticePublishedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
+        this.materialNoticePublishedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.rights.notice.material.published").register(meterRegistry.get())
+                : null;
+        this.schemaExecutor = schemaExecutor != null ? schemaExecutor.orElse(null) : null;
     }
 
     public String calculateCanonicalHash(
@@ -133,6 +158,7 @@ public class NoticeService {
         return notice.contentHash().equals(expectedContentHash.trim().toLowerCase(Locale.ROOT));
     }
 
+    @Transactional
     public PublishNoticeResult publishNotice(PublishNoticeCommand command) {
         Objects.requireNonNull(command, "command must not be null");
         tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
@@ -159,11 +185,13 @@ public class NoticeService {
         }
 
         String normalizedKey = normalizeIdempotencyKey(command.idempotencyKey());
+        boolean materialChange = Boolean.TRUE.equals(command.materialChange());
         String fingerprint = buildPublishFingerprint(
                 command.purposeCode(),
                 command.noticeVersion(),
                 normalizedLanguage,
-                canonicalHash);
+                canonicalHash,
+                materialChange);
         if (normalizedKey != null) {
             Optional<NoticeRepository.IdempotencyEntry> existingEntry =
                     noticeRepository.findIdempotencyEntry(command.tenantId(), "PUBLISH:" + normalizedKey);
@@ -180,8 +208,25 @@ public class NoticeService {
             }
         }
 
+        if (schemaExecutor != null) {
+            return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), "notice_publish", () ->
+                    publishNoticeLocked(command, normalizedLanguage, canonicalHash, normalizedKey,
+                            fingerprint, materialChange));
+        }
         Object lock = tenantLocks.computeIfAbsent(command.tenantId().value(), ignored -> new Object());
         synchronized (lock) {
+            return publishNoticeLocked(command, normalizedLanguage, canonicalHash, normalizedKey,
+                    fingerprint, materialChange);
+        }
+    }
+
+    private PublishNoticeResult publishNoticeLocked(
+            PublishNoticeCommand command,
+            String normalizedLanguage,
+            String canonicalHash,
+            String normalizedKey,
+            String fingerprint,
+            boolean materialChange) {
             ConsentPurpose purpose = catalogueService.requireActivePurpose(
                     command.tenantId(),
                     command.purposeCode());
@@ -223,8 +268,12 @@ public class NoticeService {
                     NoticeStatus.ACTIVE,
                     command.principal().principalId(),
                     now,
-                    now);
+                    now,
+                    materialChange);
             noticeRepository.save(notice);
+            if (materialChange && materialNoticePublishedCounter != null) {
+                materialNoticePublishedCounter.increment();
+            }
 
             if (DEFAULT_LANGUAGE.equals(normalizedLanguage)) {
                 catalogueService.registerPurpose(
@@ -247,7 +296,6 @@ public class NoticeService {
             }
             enqueueNoticePublished(notice, "NoticePublished", 1L);
             return new PublishNoticeResult(notice, true);
-        }
     }
 
     public ConsentNotice withdrawNotice(TenantId tenantId, PrincipalContext principal, UUID noticeId) {
@@ -275,6 +323,7 @@ public class NoticeService {
                 "noticeId", notice.noticeId(), "purposeCode", notice.purposeCode(),
                 "noticeVersion", notice.noticeVersion(), "language", notice.language(),
                 "title", notice.title(), "contentHash", notice.contentHash(),
+                "materialChange", notice.materialChange(),
                 "status", notice.status().name(), "publishedBy", notice.publishedBy(),
                 "publishedAt", notice.publishedAt(), "updatedAt", notice.updatedAt());
         String key = tenantValue.toLowerCase(Locale.ROOT) + ":" + notice.purposeCode() + ":" + notice.language();
@@ -339,13 +388,15 @@ public class NoticeService {
             String purposeCode,
             String noticeVersion,
             String language,
-            String canonicalHash) {
+            String canonicalHash,
+            boolean materialChange) {
         return String.join(
                 "|",
                 purposeCode.trim().toUpperCase(Locale.ROOT),
                 noticeVersion.trim(),
                 language,
-                canonicalHash);
+                canonicalHash,
+                Boolean.toString(materialChange));
     }
 
     public record PublishNoticeCommand(
@@ -357,7 +408,22 @@ public class NoticeService {
             String title,
             String content,
             String expectedContentHash,
-            String idempotencyKey) {
+            String idempotencyKey,
+            Boolean materialChange) {
+
+        public PublishNoticeCommand(
+                TenantId tenantId,
+                PrincipalContext principal,
+                String purposeCode,
+                String noticeVersion,
+                String language,
+                String title,
+                String content,
+                String expectedContentHash,
+                String idempotencyKey) {
+            this(tenantId, principal, purposeCode, noticeVersion, language, title, content,
+                    expectedContentHash, idempotencyKey, false);
+        }
     }
 
     public record PublishNoticeResult(ConsentNotice notice, boolean created) {

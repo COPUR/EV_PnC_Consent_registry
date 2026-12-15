@@ -85,6 +85,18 @@ public class RightsController {
                 .body(items);
     }
 
+    @GetMapping("/sla-summary")
+    public ResponseEntity<RightsService.RightsSlaSummary> summarizeSla(
+            @RequestHeader HttpHeaders headers,
+            @RequestParam(required = false) Instant asOf) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        RightsService.RightsSlaSummary summary = rightsService.summarizeSla(
+                scope.tenantId(), scope.principal(), asOf);
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(summary);
+    }
+
     @GetMapping("/{requestId}")
     public ResponseEntity<RightsRequestResponse> getRequest(
             @RequestHeader HttpHeaders headers,
@@ -95,6 +107,20 @@ public class RightsController {
                 .eTag("\"v" + request.version() + "\"")
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(RightsRequestResponse.from(request));
+    }
+
+    @GetMapping("/{requestId}/export")
+    public ResponseEntity<RightsService.RightsExportPayload> exportRightsData(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable UUID requestId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        RightsService.RightsExportPayload payload = rightsService.exportRightsData(
+                scope.tenantId(), scope.principal(), requestId, page, size);
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(payload);
     }
 
     @PostMapping("/{requestId}/resolve")

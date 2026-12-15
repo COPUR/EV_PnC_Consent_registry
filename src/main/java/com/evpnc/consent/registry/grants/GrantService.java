@@ -8,6 +8,7 @@ import com.evpnc.consent.registry.notices.NoticeService;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.outbox.OutboxRepository;
 import com.evpnc.consent.registry.outbox.OutboxSupport;
+import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
@@ -21,8 +22,11 @@ import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -36,6 +40,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -62,6 +67,10 @@ public class GrantService {
     private final String grantChangedTopic;
     private final String grantEventLoggedTopic;
     private final int outboxMaxAttempts;
+    private final boolean materialReconfirmationEnabled;
+    private final int maxReconfirmationScanGrants;
+    private final Counter grantReconfirmedCounter;
+    private final TenantSchemaExecutor schemaExecutor;
     private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
     private final Set<UUID> pendingRevocationProjections = ConcurrentHashMap.newKeySet();
 
@@ -88,16 +97,34 @@ public class GrantService {
                 objectMapper, grantChangedTopic, DEFAULT_GRANT_EVENT_LOGGED_TOPIC, outboxMaxAttempts);
     }
 
-    @Autowired
     public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
             SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
             PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
             Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
+            String grantChangedTopic,
+            String grantEventLoggedTopic,
+            int outboxMaxAttempts) {
+        this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
+                propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
+                objectMapper, Optional.empty(), Optional.empty(), grantChangedTopic, grantEventLoggedTopic,
+                outboxMaxAttempts, true, 100);
+    }
+
+    @Autowired
+    public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
+            SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
+            PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper, Optional<MeterRegistry> meterRegistry,
+            Optional<TenantSchemaExecutor> schemaExecutor,
             @Value("${registry.kafka.topics.grant-changed:ev.consent.grant-changed.v1}") String grantChangedTopic,
             @Value("${registry.kafka.topics.grant-event-logged:ev.consent.grant-event-logged.v1}")
             String grantEventLoggedTopic,
-            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
+            @Value("${registry.rights.material-reconfirmation-enabled:true}")
+            boolean materialReconfirmationEnabled,
+            @Value("${registry.rights.max-reconfirmation-scan-grants:100}") int maxReconfirmationScanGrants) {
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService");
         this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService");
@@ -114,6 +141,12 @@ public class GrantService {
         this.grantEventLoggedTopic = (grantEventLoggedTopic == null || grantEventLoggedTopic.isBlank())
                 ? DEFAULT_GRANT_EVENT_LOGGED_TOPIC : grantEventLoggedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
+        this.materialReconfirmationEnabled = materialReconfirmationEnabled;
+        this.maxReconfirmationScanGrants = Math.max(1, maxReconfirmationScanGrants);
+        this.grantReconfirmedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.rights.grant.reconfirmed").register(meterRegistry.get())
+                : null;
+        this.schemaExecutor = schemaExecutor != null ? schemaExecutor.orElse(null) : null;
     }
 
     public CreateGrantResult createGrant(CreateGrantCommand command) {
@@ -438,7 +471,9 @@ public class GrantService {
                 grant.grantId(), grant.version(), grant.driverRef(), eventId, eventType,
                 grantChangedTopic, key, payload, corr, grant.grantId(), outboxMaxAttempts, occurredAt);
 
-        String logEventType = "REVOKED".equals(status) ? "GrantRevoked" : "GrantCreated";
+        String logEventType = "REVOKED".equals(status)
+                ? "GrantRevoked"
+                : ("RECONFIRMED".equals(status) ? "GrantReconfirmed" : "GrantCreated");
         UUID logEventId = DeterministicEventId.forGrantEventLogged(
                 tenantValue, grant.grantId(), grant.version(), logEventType);
         Map<String, Object> logPayload = OutboxSupport.orderedMap(
@@ -470,6 +505,256 @@ public class GrantService {
             stripes[i] = new Object();
         }
         return stripes;
+    }
+
+    public PendingReconfirmationsSummary findPendingReconfirmations(
+            TenantId tenantId,
+            PrincipalContext principal,
+            String driverRef) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        String resolvedDriver = resolveScopedDriverRef(principal, driverRef);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, resolvedDriver);
+        Instant now = clock.instant();
+        if (!materialReconfirmationEnabled) {
+            return new PendingReconfirmationsSummary(resolvedDriver, now, 0, List.of());
+        }
+        List<PendingReconfirmationItem> items = findPendingReconfirmationsForDriver(tenantId, resolvedDriver, now);
+        return new PendingReconfirmationsSummary(resolvedDriver, now, items.size(), items);
+    }
+
+    public List<PendingReconfirmationItem> findPendingReconfirmationsForDriver(
+            TenantId tenantId,
+            String driverRef,
+            Instant at) {
+        if (!materialReconfirmationEnabled || driverRef == null || driverRef.isBlank()) {
+            return List.of();
+        }
+        List<ConsentGrant> driverGrants = grantRepository.findRecentActiveByTenantAndDriver(
+                tenantId, driverRef.trim(), maxReconfirmationScanGrants);
+        return findPendingReconfirmationsForGrants(tenantId, driverGrants, at);
+    }
+
+    public List<PendingReconfirmationItem> findPendingReconfirmationsForGrants(
+            TenantId tenantId,
+            List<ConsentGrant> driverGrants,
+            Instant at) {
+        if (!materialReconfirmationEnabled || driverGrants == null || driverGrants.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Optional<ConsentNotice>> noticeCache = new HashMap<>();
+        List<PendingReconfirmationItem> pending = new java.util.ArrayList<>();
+        for (ConsentGrant grant : driverGrants) {
+            if (grant.effectiveStatusAt(at) != GrantStatus.ACTIVE) {
+                continue;
+            }
+            String cacheKey = grant.purposeCode() + "|" + grant.language();
+            Optional<ConsentNotice> active = noticeCache.computeIfAbsent(cacheKey, ignored ->
+                    noticeService.findActiveNotice(tenantId, grant.purposeCode(), grant.language()));
+            if (active.isEmpty()) {
+                continue;
+            }
+            ConsentNotice notice = active.get();
+            if (notice.materialChange()
+                    && (!grant.noticeVersion().equals(notice.noticeVersion())
+                            || !grant.noticeContentHash().equals(notice.contentHash()))) {
+                pending.add(new PendingReconfirmationItem(
+                        grant.grantId(),
+                        grant.hubId(),
+                        grant.purposeCode(),
+                        grant.language(),
+                        grant.noticeVersion(),
+                        grant.noticeContentHash(),
+                        notice.noticeId(),
+                        notice.noticeVersion(),
+                        notice.contentHash(),
+                        notice.materialChange(),
+                        notice.publishedAt(),
+                        "MATERIAL_NOTICE_RECONFIRMATION_REQUIRED"));
+            }
+        }
+        return List.copyOf(pending);
+    }
+
+    @Transactional
+    public ConsentGrant reconfirmGrant(ReconfirmGrantCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        Objects.requireNonNull(command.grantId(), "grantId must not be null");
+        tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
+        if (command.source() != null) {
+            assertRoleAuthorizedForSource(command.principal(), command.source());
+        }
+        if (!materialReconfirmationEnabled) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "RECONFIRMATION_DISABLED",
+                    "Material notice re-confirmation is currently disabled");
+        }
+        String normalizedKey = normalizeIdempotencyKey(command.idempotencyKey());
+        String fingerprint = buildReconfirmFingerprint(command);
+        if (normalizedKey != null) {
+            Optional<GrantRepository.IdempotencyEntry> existingEntry =
+                    grantRepository.findIdempotencyEntry(command.tenantId(), "RECONFIRM:" + normalizedKey);
+            if (existingEntry.isPresent()) {
+                GrantRepository.IdempotencyEntry entry = existingEntry.get();
+                if (!entry.fingerprint().equals(fingerprint)) {
+                    throw new DomainException(
+                            ErrorKind.CONFLICT,
+                            "IDEMPOTENCY_CONFLICT",
+                            "Idempotency-Key already used with a different reconfirmation payload");
+                }
+                ConsentGrant existing = requireByTenantAndId(command.tenantId(), entry.grantId());
+                tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+                return existing;
+            }
+        }
+
+        if (schemaExecutor != null) {
+            return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), "grant_reconfirm", () ->
+                    reconfirmGrantLocked(command, normalizedKey, fingerprint));
+        }
+        Object stripe = grantLockStripes[Math.floorMod(command.grantId().hashCode(), grantLockStripes.length)];
+        synchronized (stripe) {
+            return reconfirmGrantLocked(command, normalizedKey, fingerprint);
+        }
+    }
+
+    private ConsentGrant reconfirmGrantLocked(
+            ReconfirmGrantCommand command,
+            String normalizedKey,
+            String fingerprint) {
+            ConsentGrant existing = requireByTenantAndId(command.tenantId(), command.grantId());
+            tenantScopeService.assertPrincipalCanActForDriver(command.principal(), existing.driverRef());
+            Instant now = clock.instant();
+            if (existing.effectiveStatusAt(now) != GrantStatus.ACTIVE) {
+                throw new DomainException(
+                        ErrorKind.CONFLICT,
+                        "GRANT_NOT_ACTIVE",
+                        "Only ACTIVE consent grants can be re-confirmed");
+            }
+            String targetLanguage = (command.language() == null || command.language().isBlank())
+                    ? existing.language()
+                    : command.language().trim().toLowerCase(Locale.ROOT);
+            ConsentNotice activeNotice = noticeService.findActiveNotice(
+                    command.tenantId(), existing.purposeCode(), targetLanguage)
+                    .orElseThrow(() -> new DomainException(
+                            ErrorKind.CONFLICT,
+                            "ACTIVE_NOTICE_MISSING",
+                            "No active privacy notice found for " + existing.purposeCode()
+                                    + " (" + targetLanguage + ")"));
+            validatePinnedNotice(
+                    activeNotice.noticeVersion(),
+                    activeNotice.contentHash(),
+                    command.expectedNoticeVersion(),
+                    command.expectedNoticeContentHash());
+
+            RoamingHub hub = catalogueService.requireActiveHub(command.tenantId(), existing.hubId());
+            ConsentPurpose purpose = catalogueService.requireActivePurpose(
+                    command.tenantId(), existing.purposeCode());
+            SafeguardService.SafeguardAssessment safeguardAssessment =
+                    safeguardService.evaluateHubSafeguard(command.tenantId(), hub, now);
+            if (!safeguardAssessment.isValid()) {
+                throw new DomainException(
+                        ErrorKind.BAD_REQUEST,
+                        safeguardAssessment.failureCode(),
+                        safeguardAssessment.failureDetail());
+            }
+            SafeguardRecord safeguard = safeguardAssessment.safeguard();
+            ConsentSource nextSource = command.source() != null
+                    ? command.source()
+                    : ((existing.source() == ConsentSource.EDEVLET_BRIDGE
+                                    || existing.source() == ConsentSource.DPO_CONSOLE)
+                            && command.principal().role() == PrincipalRole.DRIVER
+                            ? ConsentSource.MOBILE_APP
+                            : existing.source());
+            assertRoleAuthorizedForSource(command.principal(), nextSource);
+            CollectionMethod nextMethod = command.collectionMethod() != null
+                    ? command.collectionMethod()
+                    : existing.collectionMethod();
+            ConsentReceipt receipt = receiptService.issueReceipt(new ReceiptIssueCommand(
+                    existing.grantId(),
+                    command.tenantId(),
+                    existing.version() + 1,
+                    ReceiptStatus.ACTIVE,
+                    existing.driverRef(),
+                    nextSource.name(),
+                    nextMethod.name(),
+                    targetLanguage,
+                    hub.hubId(),
+                    hub.displayName(),
+                    hub.jurisdictionCountry(),
+                    purpose.purposeCode(),
+                    purpose.title(),
+                    purpose.description(),
+                    existing.legalBasis(),
+                    activeNotice.noticeVersion(),
+                    activeNotice.contentHash(),
+                    existing.dataCategories(),
+                    safeguard.safeguardId(),
+                    safeguard.mechanism().name(),
+                    safeguard.contractReference(),
+                    safeguard.kvkkNotifiedAt(),
+                    now,
+                    existing.expiresAt(),
+                    null));
+            ConsentGrant reconfirmed = existing.reconfirm(
+                    activeNotice.noticeVersion(),
+                    activeNotice.contentHash(),
+                    nextSource,
+                    nextMethod,
+                    targetLanguage,
+                    receipt.receiptId(),
+                    now);
+            grantRepository.save(reconfirmed);
+            if (normalizedKey != null) {
+                grantRepository.saveIdempotencyEntry(
+                        command.tenantId(),
+                        "RECONFIRM:" + normalizedKey,
+                        new GrantRepository.IdempotencyEntry(fingerprint, reconfirmed.grantId()));
+            }
+            enqueueGrantChangedEvent(
+                    reconfirmed,
+                    "RECONFIRMED",
+                    "RoamingGrantReconfirmed",
+                    null,
+                    "MATERIAL_NOTICE_RECONFIRMED",
+                    defaultInitiatedBy(command.principal().role()),
+                    null);
+            projectionPublisher.publishGrantActive(reconfirmed, safeguard);
+            if (grantReconfirmedCounter != null) {
+                grantReconfirmedCounter.increment();
+            }
+            return reconfirmed;
+    }
+
+    private static String resolveScopedDriverRef(PrincipalContext principal, String requestedDriverRef) {
+        if (principal.role() == PrincipalRole.DRIVER) {
+            if (requestedDriverRef != null && !requestedDriverRef.isBlank()
+                    && !principal.principalId().equals(requestedDriverRef.trim())) {
+                throw new DomainException(
+                        ErrorKind.FORBIDDEN,
+                        "PRINCIPAL_DRIVER_MISMATCH",
+                        "Driver principal may only query its own consent grants");
+            }
+            return principal.principalId();
+        }
+        if (requestedDriverRef == null || requestedDriverRef.isBlank()) {
+            throw new DomainException(
+                    ErrorKind.BAD_REQUEST,
+                    "DRIVER_REF_MISSING",
+                    "driverRef query parameter is required");
+        }
+        return requestedDriverRef.trim();
+    }
+
+    private static String buildReconfirmFingerprint(ReconfirmGrantCommand command) {
+        return String.join(
+                "|",
+                command.grantId().toString(),
+                command.expectedNoticeVersion() == null ? "" : command.expectedNoticeVersion().trim(),
+                command.expectedNoticeContentHash() == null ? "" : command.expectedNoticeContentHash().trim(),
+                command.source() == null ? "" : command.source().name(),
+                command.collectionMethod() == null ? "" : command.collectionMethod().name(),
+                command.language() == null ? "" : command.language().trim().toLowerCase(Locale.ROOT));
     }
 
     public ConsentGrant getGrant(TenantId tenantId, PrincipalContext principal, UUID grantId) {
@@ -764,5 +1049,39 @@ public class GrantService {
             String reasonDetail,
             String idempotencyKey,
             String correlationId) {
+    }
+
+    public record ReconfirmGrantCommand(
+            TenantId tenantId,
+            PrincipalContext principal,
+            UUID grantId,
+            String expectedNoticeVersion,
+            String expectedNoticeContentHash,
+            ConsentSource source,
+            CollectionMethod collectionMethod,
+            String language,
+            String idempotencyKey) {
+    }
+
+    public record PendingReconfirmationItem(
+            UUID grantId,
+            String hubId,
+            String purposeCode,
+            String language,
+            String grantedNoticeVersion,
+            String grantedNoticeContentHash,
+            UUID activeNoticeId,
+            String activeNoticeVersion,
+            String activeNoticeContentHash,
+            boolean materialChange,
+            Instant noticePublishedAt,
+            String reasonCode) {
+    }
+
+    public record PendingReconfirmationsSummary(
+            String driverRef,
+            Instant evaluatedAt,
+            int pendingCount,
+            List<PendingReconfirmationItem> grants) {
     }
 }

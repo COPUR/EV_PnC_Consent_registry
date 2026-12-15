@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -72,6 +73,27 @@ public class JdbcRightsRepository implements RightsRepository {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> rightsRepository.findAllByOrderByCreatedSequenceDesc().stream()
                         .map(entity -> toDomain(tenantId, entity)).toList());
+    }
+
+    @Override
+    public List<RightsRequest> findRecentByTenant(TenantId tenantId, int maxResults) {
+        int boundedLimit = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> rightsRepository.findAllByOrderByCreatedSequenceDesc(PageRequest.of(0, boundedLimit))
+                        .stream()
+                        .map(entity -> toDomain(tenantId, entity))
+                        .toList());
+    }
+
+    @Override
+    public List<RightsRequest> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        String driver = driverRef.trim();
+        int boundedLimit = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> rightsRepository.findByDriverRefOrderByCreatedSequenceDesc(
+                                driver, PageRequest.of(0, boundedLimit)).stream()
+                        .map(entity -> toDomain(tenantId, entity))
+                        .toList());
     }
 
     @Override
