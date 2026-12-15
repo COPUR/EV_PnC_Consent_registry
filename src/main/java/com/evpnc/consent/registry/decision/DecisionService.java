@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.decision;
 
+import com.evpnc.consent.registry.audit.AuditTrailService;
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.ConsentPurpose;
 import com.evpnc.consent.registry.catalogue.RoamingHub;
@@ -47,6 +48,7 @@ public class DecisionService {
     private final TenantScopeService tenantScopeService;
     private final Clock clock;
     private final NoticeService noticeService;
+    private final AuditTrailService auditTrailService;
     private final boolean blockEvaluationOnMaterialNotice;
 
     public DecisionService(
@@ -57,7 +59,20 @@ public class DecisionService {
             TenantScopeService tenantScopeService,
             Clock clock) {
         this(grantService, catalogueService, safeguardService, auditRepository, tenantScopeService, clock,
-                Optional.empty(), false);
+                Optional.empty(), Optional.empty(), false);
+    }
+
+    public DecisionService(
+            GrantService grantService,
+            CatalogueService catalogueService,
+            SafeguardService safeguardService,
+            DecisionAuditRepository auditRepository,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<NoticeService> noticeService,
+            boolean blockEvaluationOnMaterialNotice) {
+        this(grantService, catalogueService, safeguardService, auditRepository, tenantScopeService, clock,
+                noticeService, Optional.empty(), blockEvaluationOnMaterialNotice);
     }
 
     @Autowired
@@ -69,6 +84,7 @@ public class DecisionService {
             TenantScopeService tenantScopeService,
             Clock clock,
             Optional<NoticeService> noticeService,
+            Optional<AuditTrailService> auditTrailService,
             @Value("${registry.rights.block-evaluation-on-material-notice:true}")
             boolean blockEvaluationOnMaterialNotice) {
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
@@ -80,6 +96,7 @@ public class DecisionService {
                 "tenantScopeService must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.noticeService = Objects.requireNonNull(noticeService, "noticeService must not be null").orElse(null);
+        this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
         this.blockEvaluationOnMaterialNotice = blockEvaluationOnMaterialNotice;
     }
 
@@ -115,6 +132,20 @@ public class DecisionService {
                 correlationId,
                 now);
         auditRepository.append(command.tenantId(), result);
+        if (auditTrailService != null) {
+            auditTrailService.recordLifecycleEvent(
+                    command.tenantId(),
+                    result.decisionId(),
+                    "DECISION_EVALUATED",
+                    "DECISION",
+                    result.decisionId().toString(),
+                    command.principal(),
+                    driverRef,
+                    result.evaluatedAt(),
+                    result.outcome().name(),
+                    result.hubId() + "|" + result.purposeCode() + "|" + result.reasonCode().name(),
+                    result.correlationId());
+        }
         return result;
     }
 
