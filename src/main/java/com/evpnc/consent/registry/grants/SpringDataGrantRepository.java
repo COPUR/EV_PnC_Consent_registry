@@ -14,6 +14,9 @@ public interface SpringDataGrantRepository extends ListCrudRepository<ConsentGra
 
     List<ConsentGrantEntity> findByDriverRefOrderByCreatedSequenceDesc(String driverRef, Pageable pageable);
 
+    List<ConsentGrantEntity> findByDriverRefAndStatusOrderByCreatedSequenceDesc(
+            String driverRef, String status, Pageable pageable);
+
     List<ConsentGrantEntity> findTop100ByDriverRefAndHubIdOrderByCreatedSequenceDesc(String driverRef, String hubId);
 
     List<ConsentGrantEntity> findTop100ByDriverRefAndHubIdAndPurposeCodeOrderByCreatedSequenceDesc(

@@ -524,9 +524,16 @@ public class GrantService {
         if (!materialReconfirmationEnabled || driverRef == null || driverRef.isBlank()) {
             return List.of();
         }
-        List<ConsentGrant> driverGrants = grantRepository.findRecentByTenantAndDriver(
+        List<ConsentGrant> driverGrants = grantRepository.findRecentActiveByTenantAndDriver(
                 tenantId, driverRef.trim(), maxReconfirmationScanGrants);
-        if (driverGrants.isEmpty()) {
+        return findPendingReconfirmationsForGrants(tenantId, driverGrants, at);
+    }
+
+    public List<PendingReconfirmationItem> findPendingReconfirmationsForGrants(
+            TenantId tenantId,
+            List<ConsentGrant> driverGrants,
+            Instant at) {
+        if (!materialReconfirmationEnabled || driverGrants == null || driverGrants.isEmpty()) {
             return List.of();
         }
         Map<String, Optional<ConsentNotice>> noticeCache = new HashMap<>();
@@ -567,6 +574,9 @@ public class GrantService {
         Objects.requireNonNull(command, "command must not be null");
         Objects.requireNonNull(command.grantId(), "grantId must not be null");
         tenantScopeService.assertPrincipalMatchesScope(command.tenantId(), command.principal());
+        if (command.source() != null) {
+            assertRoleAuthorizedForSource(command.principal(), command.source());
+        }
         if (!materialReconfirmationEnabled) {
             throw new DomainException(
                     ErrorKind.CONFLICT,
@@ -631,7 +641,14 @@ public class GrantService {
                         safeguardAssessment.failureDetail());
             }
             SafeguardRecord safeguard = safeguardAssessment.safeguard();
-            ConsentSource nextSource = command.source() != null ? command.source() : existing.source();
+            ConsentSource nextSource = command.source() != null
+                    ? command.source()
+                    : ((existing.source() == ConsentSource.EDEVLET_BRIDGE
+                                    || existing.source() == ConsentSource.DPO_CONSOLE)
+                            && command.principal().role() == PrincipalRole.DRIVER
+                            ? ConsentSource.MOBILE_APP
+                            : existing.source());
+            assertRoleAuthorizedForSource(command.principal(), nextSource);
             CollectionMethod nextMethod = command.collectionMethod() != null
                     ? command.collectionMethod()
                     : existing.collectionMethod();
@@ -718,6 +735,8 @@ public class GrantService {
                 command.grantId().toString(),
                 command.expectedNoticeVersion() == null ? "" : command.expectedNoticeVersion().trim(),
                 command.expectedNoticeContentHash() == null ? "" : command.expectedNoticeContentHash().trim(),
+                command.source() == null ? "" : command.source().name(),
+                command.collectionMethod() == null ? "" : command.collectionMethod().name(),
                 command.language() == null ? "" : command.language().trim().toLowerCase(Locale.ROOT));
     }
 

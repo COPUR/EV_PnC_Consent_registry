@@ -117,20 +117,43 @@ class RightsScaleBudgetIntegrationTest {
                                 "expiresAt", now.plusSeconds(86400).toString()))))
                 .andExpect(status().isCreated());
 
-        MvcResult grantRes = mockMvc.perform(post("/api/v1/grants")
-                        .header("X-Tenant-Id", tenant)
-                        .header("X-Principal-Role", "DRIVER")
-                        .header("X-Principal-Id", "drv_scale_01")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "driverRef", "drv_scale_01",
-                                "hubId", "hubject",
-                                "purposeCode", "ROAMING_TOKEN_SYNC",
-                                "language", "tr"))))
-                .andExpect(status().isCreated())
-                .andReturn();
-        String grantId = objectMapper.readTree(grantRes.getResponse().getContentAsString())
-                .get("grantId").asString();
+        String grantId = null;
+        for (int i = 0; i < 25; i++) {
+            String hub = i % 2 == 0 ? "hubject" : "gireve";
+            String purpose = i % 2 == 0 ? "ROAMING_TOKEN_SYNC" : "ROAMING_SESSION_AUTH";
+            if (i == 0) {
+                mockMvc.perform(post("/api/v1/safeguards")
+                                .header("X-Tenant-Id", tenant)
+                                .header("X-Principal-Role", "DPO")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(Map.of(
+                                        "hubId", "gireve",
+                                        "mechanism", SafeguardMechanism.KVKK_STANDARD_CONTRACT.name(),
+                                        "contractReference", "SCC-SCALE-GIREVE",
+                                        "status", SafeguardStatus.ACTIVE.name(),
+                                        "signedAt", now.minusSeconds(3600).toString(),
+                                        "kvkkNotifiedAt", now.minusSeconds(1800).toString(),
+                                        "effectiveFrom", now.minusSeconds(3600).toString(),
+                                        "expiresAt", now.plusSeconds(86400).toString()))))
+                        .andExpect(status().isCreated());
+            }
+            MvcResult grantRes = mockMvc.perform(post("/api/v1/grants")
+                            .header("X-Tenant-Id", tenant)
+                            .header("X-Principal-Role", "DRIVER")
+                            .header("X-Principal-Id", "drv_scale_01")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "driverRef", "drv_scale_01",
+                                    "hubId", hub,
+                                    "purposeCode", purpose,
+                                    "language", "tr"))))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            if (i == 0) {
+                grantId = objectMapper.readTree(grantRes.getResponse().getContentAsString())
+                        .get("grantId").asString();
+            }
+        }
 
         mockMvc.perform(post("/api/v1/notices")
                         .header("X-Tenant-Id", tenant)
@@ -165,10 +188,32 @@ class RightsScaleBudgetIntegrationTest {
                         .header("X-Principal-Role", "DRIVER")
                         .header("X-Principal-Id", "drv_scale_01"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.pendingReconfirmations.length()").value(1));
+                .andExpect(jsonPath("$.grants.length()").value(25))
+                .andExpect(jsonPath("$.receipts.length()").value(25))
+                .andExpect(jsonPath("$.pendingReconfirmations.length()").value(13));
         long exportLatencyMs = (System.nanoTime() - exportStartNs) / 1_000_000L;
         assertThat(rightsRepoCallCounter.get()).isLessThanOrEqualTo(maxQueriesPerExport);
         assertThat(exportLatencyMs).isLessThanOrEqualTo(maxOperationLatencyMs);
+
+        rightsRepoCallCounter.set(0);
+        long slaStartNs = System.nanoTime();
+        mockMvc.perform(get("/api/v1/rights/requests/sla-summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalEvaluated").value(1));
+        long slaLatencyMs = (System.nanoTime() - slaStartNs) / 1_000_000L;
+        assertThat(rightsRepoCallCounter.get()).isLessThanOrEqualTo(maxQueriesPerReconfirm);
+        assertThat(slaLatencyMs).isLessThanOrEqualTo(maxOperationLatencyMs);
+
+        mockMvc.perform(post("/api/v1/grants/" + grantId + "/reconfirm")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_scale_01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedNoticeVersion\":\"v2.0.0\",\"source\":\"EDEVLET_BRIDGE\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("SOURCE_ROLE_FORBIDDEN"));
 
         rightsRepoCallCounter.set(0);
         long reconfirmStartNs = System.nanoTime();

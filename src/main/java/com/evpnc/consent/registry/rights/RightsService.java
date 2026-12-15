@@ -233,14 +233,16 @@ public class RightsService {
                 : grantService.listGrants(tenantId, principal, request.driverRef(), null).stream()
                         .limit(maxExportGrants)
                         .toList();
-        List<ConsentReceipt> receipts = new ArrayList<>();
-        if (receiptService != null) {
-            for (ConsentGrant grant : driverGrants) {
-                receipts.add(receiptService.requireLatestForGrant(tenantId, grant.grantId()));
-            }
+        List<ConsentReceipt> receipts = List.of();
+        if (receiptService != null && !driverGrants.isEmpty()) {
+            List<UUID> latestReceiptIds = driverGrants.stream()
+                    .map(ConsentGrant::latestReceiptId)
+                    .distinct()
+                    .toList();
+            receipts = receiptService.findByTenantAndIds(tenantId, latestReceiptIds);
         }
         List<GrantService.PendingReconfirmationItem> pendingReconfirmations =
-                grantService.findPendingReconfirmationsForDriver(tenantId, request.driverRef(), now);
+                grantService.findPendingReconfirmationsForGrants(tenantId, driverGrants, now);
         if (exportGeneratedCounter != null) {
             exportGeneratedCounter.increment();
         }

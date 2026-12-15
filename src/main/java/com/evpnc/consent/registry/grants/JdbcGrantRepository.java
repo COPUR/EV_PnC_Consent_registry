@@ -92,6 +92,16 @@ public class JdbcGrantRepository implements GrantRepository {
     }
 
     @Override
+    public List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        String driver = driverRef.trim();
+        int boundedLimit = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> grantRepository.findByDriverRefAndStatusOrderByCreatedSequenceDesc(
+                                driver, GrantStatus.ACTIVE.name(), PageRequest.of(0, boundedLimit)).stream()
+                        .map(entity -> toDomain(tenantId, entity)).toList());
+    }
+
+    @Override
     public List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId) {
         String driver = driverRef.trim();
         String hub = hubId.trim().toLowerCase(Locale.ROOT);

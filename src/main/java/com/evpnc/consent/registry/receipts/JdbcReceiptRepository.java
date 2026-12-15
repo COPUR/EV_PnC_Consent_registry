@@ -3,6 +3,7 @@ package com.evpnc.consent.registry.receipts;
 import com.evpnc.consent.registry.persistence.JdbcTimeMapper;
 import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.tenancy.TenantId;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -57,6 +58,15 @@ public class JdbcReceiptRepository implements ReceiptRepository {
     public List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId) {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> repository.findByGrantIdOrderByVersionAsc(grantId).stream().map(this::toDomain).toList());
+    }
+
+    @Override
+    public List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds) {
+        if (receiptIds == null || receiptIds.isEmpty()) {
+            return List.of();
+        }
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> repository.findAllById(receiptIds).stream().map(this::toDomain).toList());
     }
 
     private ConsentReceipt toDomain(ConsentReceiptEntity entity) {

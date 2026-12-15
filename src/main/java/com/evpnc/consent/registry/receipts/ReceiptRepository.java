@@ -1,6 +1,7 @@
 package com.evpnc.consent.registry.receipts;
 
 import com.evpnc.consent.registry.tenancy.TenantId;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -15,4 +16,6 @@ public interface ReceiptRepository {
     Optional<ConsentReceipt> findLatestByTenantAndGrant(TenantId tenantId, UUID grantId);
 
     List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId);
+
+    List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds);
 }
