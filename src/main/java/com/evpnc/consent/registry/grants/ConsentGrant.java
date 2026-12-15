@@ -149,7 +149,7 @@ public record ConsentGrant(
             CollectionMethod nextCollectionMethod,
             String nextLanguage,
             UUID nextReceiptId,
-            Instant reconfirmedAt) {
+            Instant changedAt) {
         if (nextNoticeVersion == null || nextNoticeVersion.isBlank()) {
             throw new DomainException(
                     ErrorKind.BAD_REQUEST,
@@ -163,7 +163,7 @@ public record ConsentGrant(
                     "noticeContentHash must not be blank");
         }
         Objects.requireNonNull(nextReceiptId, "nextReceiptId must not be null");
-        Objects.requireNonNull(reconfirmedAt, "reconfirmedAt must not be null");
+        Objects.requireNonNull(changedAt, "changedAt must not be null");
         return new ConsentGrant(
                 grantId,
                 tenantId,
@@ -188,6 +188,6 @@ public record ConsentGrant(
                 null,
                 null,
                 null,
-                reconfirmedAt);
+                changedAt);
     }
 }

@@ -266,7 +266,7 @@ class RightsScaleBudgetIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("GRANT_NOT_ACTIVE"));
 
-        assertThat(meterRegistry.get("consent.rights.notice.material_published").counter().count())
+        assertThat(meterRegistry.get("consent.rights.notice.material.published").counter().count())
                 .isGreaterThanOrEqualTo(1.0);
         assertThat(meterRegistry.get("consent.rights.grant.reconfirmed").counter().count())
                 .isGreaterThanOrEqualTo(1.0);

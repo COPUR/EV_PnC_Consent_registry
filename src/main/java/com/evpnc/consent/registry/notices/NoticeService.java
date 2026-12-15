@@ -96,7 +96,7 @@ public class NoticeService {
                 ? DEFAULT_NOTICE_PUBLISHED_TOPIC : noticePublishedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
         this.materialNoticePublishedCounter = (meterRegistry != null && meterRegistry.isPresent())
-                ? Counter.builder("consent.rights.notice.material_published").register(meterRegistry.get())
+                ? Counter.builder("consent.rights.notice.material.published").register(meterRegistry.get())
                 : null;
     }
 
