@@ -4,7 +4,6 @@ import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -81,27 +80,15 @@ public class InMemorySafeguardRepository implements SafeguardRepository {
     @Override
     public NotifyResult notifyBoardFiling(NotifyCommand command) {
         Objects.requireNonNull(command, "command must not be null");
-        if (command.hubId() == null || command.hubId().isBlank()) {
-            throw new DomainException(ErrorKind.BAD_REQUEST, "HUB_ID_MISSING", "hubId must not be blank");
-        }
-        String normalizedHub = command.hubId().trim().toLowerCase(Locale.ROOT);
-        String normBoardRef = (command.boardNotificationReference() == null
-                || command.boardNotificationReference().isBlank())
-                ? ""
-                : command.boardNotificationReference().trim();
-        String normKey = (command.idempotencyKey() == null || command.idempotencyKey().isBlank())
-                ? null
-                : command.idempotencyKey().trim();
-        String fingerprint = command.tenantId().value() + "|" + normalizedHub + "|"
-                + command.notifiedAt().truncatedTo(ChronoUnit.MICROS) + "|" + normBoardRef;
+        SafeguardNotifySupport.PreparedNotify prep = SafeguardNotifySupport.prepare(command);
 
         Object lock = tenantLocks.computeIfAbsent(command.tenantId(), ignored -> new Object());
         synchronized (lock) {
-            if (normKey != null) {
+            if (prep.idempotencyKey() != null) {
                 IdempotencyEntry existingIdem = idempotency.get(
-                        new TenantIdempotencyKey(command.tenantId(), normKey));
+                        new TenantIdempotencyKey(command.tenantId(), prep.idempotencyKey()));
                 if (existingIdem != null) {
-                    if (!existingIdem.fingerprint().equals(fingerprint)) {
+                    if (!existingIdem.fingerprint().equals(prep.fingerprint())) {
                         throw new DomainException(
                                 ErrorKind.CONFLICT,
                                 "IDEMPOTENCY_CONFLICT",
@@ -118,7 +105,7 @@ public class InMemorySafeguardRepository implements SafeguardRepository {
                 }
             }
 
-            TenantHubKey key = new TenantHubKey(command.tenantId(), normalizedHub);
+            TenantHubKey key = new TenantHubKey(command.tenantId(), prep.normalizedHub());
             SafeguardRecord existing = records.get(key);
             if (existing == null) {
                 throw new DomainException(
@@ -127,14 +114,14 @@ public class InMemorySafeguardRepository implements SafeguardRepository {
                         "No safeguard record found for hub: " + command.hubId());
             }
             SafeguardRecord updated = existing.markBoardNotified(
-                    command.notifiedAt(),
-                    normBoardRef.isEmpty() ? null : normBoardRef,
+                    prep.effectiveNotifiedAt(),
+                    prep.boardReference(),
                     command.updatedAt());
             records.put(key, updated);
-            if (normKey != null) {
+            if (prep.idempotencyKey() != null) {
                 idempotency.put(
-                        new TenantIdempotencyKey(command.tenantId(), normKey),
-                        new IdempotencyEntry(fingerprint, normalizedHub));
+                        new TenantIdempotencyKey(command.tenantId(), prep.idempotencyKey()),
+                        new IdempotencyEntry(prep.fingerprint(), prep.normalizedHub()));
             }
             return new NotifyResult(updated, true);
         }

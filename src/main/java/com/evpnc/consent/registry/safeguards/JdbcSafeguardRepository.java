@@ -23,6 +23,8 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class JdbcSafeguardRepository implements SafeguardRepository {
 
+    static final String LOCK_SCOPE_WRITE = "safeguard_write";
+
     private final SpringDataSafeguardRepository repository;
     private final SpringDataSafeguardNotifyIdempotencyRepository idempotencyRepository;
     private final JdbcAggregateTemplate aggregateTemplate;
@@ -45,12 +47,13 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
     public SafeguardRecord save(SafeguardRecord record) {
         Objects.requireNonNull(record, "record must not be null");
         SafeguardEntity entity = toEntity(record);
-        schemaExecutor.executeInTenantSchemaVoid(record.tenantId(), () -> {
+        schemaExecutor.executeInTenantSchemaLocked(record.tenantId(), LOCK_SCOPE_WRITE, () -> {
             if (repository.existsById(entity.hubId())) {
                 aggregateTemplate.update(entity);
             } else {
                 aggregateTemplate.insert(entity);
             }
+            return null;
         });
         return record;
     }
@@ -87,7 +90,7 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
             int maxRecords) {
         Objects.requireNonNull(expiryHorizon, "expiryHorizon must not be null");
         int safeMax = Math.max(1, maxRecords);
-        OffsetDateTime horizonTs = JdbcTimeMapper.toOffsetDateTime(expiryHorizon);
+        OffsetDateTime horizonTs = JdbcTimeMapper.toOffsetDateTime(expiryHorizon.truncatedTo(ChronoUnit.MICROS));
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> repository.findAlertCandidates(horizonTs, safeMax).stream()
                         .map(entity -> toDomain(tenantId, entity))
@@ -97,26 +100,14 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
     @Override
     public NotifyResult notifyBoardFiling(NotifyCommand command) {
         Objects.requireNonNull(command, "command must not be null");
-        if (command.hubId() == null || command.hubId().isBlank()) {
-            throw new DomainException(ErrorKind.BAD_REQUEST, "HUB_ID_MISSING", "hubId must not be blank");
-        }
-        String normalizedHub = command.hubId().trim().toLowerCase(Locale.ROOT);
-        String normBoardRef = (command.boardNotificationReference() == null
-                || command.boardNotificationReference().isBlank())
-                ? ""
-                : command.boardNotificationReference().trim();
-        String normKey = (command.idempotencyKey() == null || command.idempotencyKey().isBlank())
-                ? null
-                : command.idempotencyKey().trim();
-        String fingerprint = command.tenantId().value() + "|" + normalizedHub + "|"
-                + command.notifiedAt().truncatedTo(ChronoUnit.MICROS) + "|" + normBoardRef;
+        SafeguardNotifySupport.PreparedNotify prep = SafeguardNotifySupport.prepare(command);
 
-        return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), "safeguard_notify", () -> {
-            if (normKey != null) {
+        return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), LOCK_SCOPE_WRITE, () -> {
+            if (prep.idempotencyKey() != null) {
                 Optional<SafeguardNotifyIdempotencyEntity> idem =
-                        idempotencyRepository.findById("NOTIFY:" + normKey);
+                        idempotencyRepository.findById("NOTIFY:" + prep.idempotencyKey());
                 if (idem.isPresent()) {
-                    if (!idem.get().fingerprint().equals(fingerprint)) {
+                    if (!idem.get().fingerprint().equals(prep.fingerprint())) {
                         throw new DomainException(
                                 ErrorKind.CONFLICT,
                                 "IDEMPOTENCY_CONFLICT",
@@ -132,7 +123,7 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
                 }
             }
 
-            SafeguardRecord existing = repository.findById(normalizedHub)
+            SafeguardRecord existing = repository.findById(prep.normalizedHub())
                     .map(entity -> toDomain(command.tenantId(), entity))
                     .orElseThrow(() -> new DomainException(
                             ErrorKind.NOT_FOUND,
@@ -140,17 +131,21 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
                             "No safeguard record found for hub: " + command.hubId()));
 
             SafeguardRecord updated = existing.markBoardNotified(
-                    command.notifiedAt(),
-                    normBoardRef.isEmpty() ? null : normBoardRef,
+                    prep.effectiveNotifiedAt(),
+                    prep.boardReference(),
                     command.updatedAt());
             aggregateTemplate.update(toEntity(updated));
 
-            if (normKey != null) {
+            if (prep.idempotencyKey() != null) {
                 aggregateTemplate.insert(new SafeguardNotifyIdempotencyEntity(
-                        "NOTIFY:" + normKey, fingerprint, normalizedHub));
+                        "NOTIFY:" + prep.idempotencyKey(), prep.fingerprint(), prep.normalizedHub()));
             }
             return new NotifyResult(updated, true);
         });
+    }
+
+    private static Instant trunc(Instant value) {
+        return value == null ? null : value.truncatedTo(ChronoUnit.MICROS);
     }
 
     private static SafeguardEntity toEntity(SafeguardRecord record) {
@@ -161,12 +156,12 @@ public class JdbcSafeguardRepository implements SafeguardRepository {
                 record.mechanism().name(),
                 record.contractReference(),
                 record.status().name(),
-                JdbcTimeMapper.toOffsetDateTime(record.signedAt()),
-                JdbcTimeMapper.toOffsetDateTime(record.kvkkNotifiedAt()),
+                JdbcTimeMapper.toOffsetDateTime(trunc(record.signedAt())),
+                JdbcTimeMapper.toOffsetDateTime(trunc(record.kvkkNotifiedAt())),
                 record.boardNotificationReference(),
-                JdbcTimeMapper.toOffsetDateTime(record.effectiveFrom()),
-                JdbcTimeMapper.toOffsetDateTime(record.expiresAt()),
-                JdbcTimeMapper.toOffsetDateTime(record.updatedAt()),
+                JdbcTimeMapper.toOffsetDateTime(trunc(record.effectiveFrom())),
+                JdbcTimeMapper.toOffsetDateTime(trunc(record.expiresAt())),
+                JdbcTimeMapper.toOffsetDateTime(trunc(record.updatedAt())),
                 record.version());
     }
 

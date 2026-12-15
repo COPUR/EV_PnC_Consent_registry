@@ -172,14 +172,28 @@ public record SafeguardRecord(
     }
 
     public boolean isNotificationOverdue(Instant at) {
+        return isNotificationOverdue(at, KVKK_NOTIFICATION_BUSINESS_DAYS, Set.of());
+    }
+
+    public boolean isNotificationOverdue(
+            Instant at,
+            int businessDays,
+            Set<LocalDate> extraHolidays) {
         Objects.requireNonNull(at, "at must not be null");
         if (mechanism != SafeguardMechanism.KVKK_STANDARD_CONTRACT) {
             return false;
         }
-        return kvkkNotifiedAt == null && at.isAfter(notificationDeadline());
+        return kvkkNotifiedAt == null && at.isAfter(notificationDeadline(businessDays, extraHolidays));
     }
 
     public Optional<String> evaluateValidityFailure(Instant at) {
+        return evaluateValidityFailure(at, KVKK_NOTIFICATION_BUSINESS_DAYS, Set.of());
+    }
+
+    public Optional<String> evaluateValidityFailure(
+            Instant at,
+            int businessDays,
+            Set<LocalDate> extraHolidays) {
         Objects.requireNonNull(at, "at must not be null");
         switch (status) {
             case REVOKED:
@@ -199,7 +213,7 @@ public record SafeguardRecord(
         if (expiresAt != null && !at.isBefore(expiresAt)) {
             return Optional.of("SAFEGUARD_EXPIRED");
         }
-        if (isNotificationOverdue(at)) {
+        if (isNotificationOverdue(at, businessDays, extraHolidays)) {
             return Optional.of("SAFEGUARD_NOTIFICATION_OVERDUE");
         }
         return Optional.empty();

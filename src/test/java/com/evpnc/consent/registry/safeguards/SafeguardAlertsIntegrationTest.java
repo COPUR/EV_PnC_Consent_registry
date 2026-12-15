@@ -85,7 +85,7 @@ class SafeguardAlertsIntegrationTest {
     void alertsIdentifyOverdueDueSoonAndExpiringSafeguardsAndClearAfterBoardNotification()
             throws Exception {
         String tenant = uniqueTenant("sfg-alerts");
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
         mockMvc.perform(post("/api/v1/grants")
                         .header("X-Tenant-Id", tenant)
@@ -200,7 +200,7 @@ class SafeguardAlertsIntegrationTest {
     void notifyRejectsRevokedSafeguardAndEnforcesTenantIsolation() throws Exception {
         String tenantA = uniqueTenant("sfg-iso-a");
         String tenantB = uniqueTenant("sfg-iso-b");
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         registerSafeguard(tenantA, "hubject", now.minus(1, ChronoUnit.DAYS), now.plus(60, ChronoUnit.DAYS));
 
         mockMvc.perform(post("/api/v1/safeguards/hubject/revoke")
@@ -234,7 +234,7 @@ class SafeguardAlertsIntegrationTest {
     @Test
     void enforcesScaleQueryAndLatencyBudgetsAndRecordsSafeguardMetrics() throws Exception {
         String tenant = uniqueTenant("sfg-scale");
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         registerSafeguard(tenant, "hubject", now.minus(8, ChronoUnit.DAYS), now.plus(90, ChronoUnit.DAYS));
 
         safeguardRepoCallCounter.set(0);
@@ -266,9 +266,47 @@ class SafeguardAlertsIntegrationTest {
     }
 
     @Test
+    void notifyIdempotencySupportsOmittedKvkkNotifiedAtRetries() throws Exception {
+        String tenant = uniqueTenant("sfg-null-ts");
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        registerSafeguard(
+                tenant,
+                "hubject",
+                now.minus(8, ChronoUnit.DAYS),
+                now.plus(90, ChronoUnit.DAYS));
+
+        String idemKey = "sfg-null-ts-" + UUID.randomUUID();
+        String body = objectMapper.writeValueAsString(Map.of(
+                "boardNotificationReference", "KVKK-SCC-NULL-TS"));
+
+        mockMvc.perform(post("/api/v1/safeguards/hubject/notify")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.kvkkNotifiedAt").isNotEmpty())
+                .andExpect(jsonPath("$.boardNotificationReference").value("KVKK-SCC-NULL-TS"));
+
+        Thread.sleep(5);
+
+        mockMvc.perform(post("/api/v1/safeguards/hubject/notify")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .header("Idempotency-Key", idemKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(2))
+                .andExpect(jsonPath("$.boardNotificationReference").value("KVKK-SCC-NULL-TS"));
+    }
+
+    @Test
     void alertEvaluationFindsStaleOverdueSafeguardEvenWhenNewerHealthySafeguardsExist() throws Exception {
         String tenant = uniqueTenant("sfg-stale");
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
 
         registerSafeguard(
                 tenant,

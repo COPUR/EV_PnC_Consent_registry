@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.evpnc.consent.registry.catalogue.CatalogueService;
 import com.evpnc.consent.registry.catalogue.InMemoryCatalogueRepository;
+import com.evpnc.consent.registry.catalogue.RoamingHub;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -156,5 +157,10 @@ class SafeguardServiceTest {
         SafeguardService.SafeguardAlertReport report = holidayService.evaluateAlerts(TENANT, fixedNow, 10);
         assertThat(report.overdueCount()).isZero();
         assertThat(report.dueSoonCount()).isEqualTo(1);
+
+        RoamingHub hub = new RoamingHub(TENANT, "hubject", "Hubject", "DE", true, fixedNow);
+        SafeguardService.SafeguardAssessment assessment = holidayService.evaluateHubSafeguard(
+                TENANT, hub, fixedNow);
+        assertThat(assessment.isValid()).isTrue();
     }
 }
