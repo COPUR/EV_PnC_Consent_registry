@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
@@ -31,6 +32,9 @@ import org.springframework.stereotype.Repository;
  */
 @Repository
 public class JdbcAuditTrailRepository implements AuditTrailRepository {
+
+    private static final DateTimeFormatter HASH_TIMESTAMP_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
 
     private final SpringDataAuditEventRepository eventRepository;
     private final SpringDataAuditWormAnchorRepository anchorRepository;
@@ -63,6 +67,9 @@ public class JdbcAuditTrailRepository implements AuditTrailRepository {
         Instant retentionUntil = command.retentionUntil().truncatedTo(ChronoUnit.MICROS);
         String payloadDigest = sha256Hex(command.canonicalPayload());
 
+        String actorRef = command.actorRef();
+        String subjectRef = command.subjectRef();
+        String correlationId = command.correlationId();
         return schemaExecutor.executeInTenantSchemaLocked(command.tenantId(), "audit_trail", () -> {
             Optional<AuditEventEntity> latest = eventRepository.findTopByOrderBySequenceNumberDesc();
             long sequenceNumber = latest.map(e -> e.sequenceNumber() + 1L).orElse(1L);
@@ -72,10 +79,17 @@ public class JdbcAuditTrailRepository implements AuditTrailRepository {
                     sequenceNumber,
                     command.eventId(),
                     command.eventType(),
+                    command.aggregateType(),
                     command.aggregateId(),
+                    command.actorType(),
+                    actorRef,
+                    subjectRef,
                     occurredAt,
+                    command.outcome(),
                     payloadDigest,
-                    prevHash);
+                    prevHash,
+                    retentionUntil,
+                    correlationId);
 
             AuditEventEntity entity = new AuditEventEntity(
                     UUID.randomUUID(),
@@ -229,8 +243,9 @@ public class JdbcAuditTrailRepository implements AuditTrailRepository {
             jdbcTemplate.update(
                     "UPDATE audit_events SET worm_anchor_date = ?, worm_daily_root_hash = ?, "
                             + "worm_object_uri = ?, worm_anchored_at = ? "
-                            + "WHERE occurred_at >= ? AND occurred_at < ? AND worm_anchor_date IS NULL",
-                    date, dailyRootHash, objectUri, anchoredTs, start, end);
+                            + "WHERE sequence_number >= ? AND sequence_number <= ? "
+                            + "AND occurred_at >= ? AND occurred_at < ? AND worm_anchor_date IS NULL",
+                    date, dailyRootHash, objectUri, anchoredTs, firstSeq, lastSeq, start, end);
 
             if (normKey != null) {
                 aggregateTemplate.insert(new AuditAnchorIdempotencyEntity("ANCHOR:" + normKey, fingerprint, date));
@@ -259,20 +274,34 @@ public class JdbcAuditTrailRepository implements AuditTrailRepository {
             long sequenceNumber,
             UUID eventId,
             String eventType,
+            String aggregateType,
             String aggregateId,
+            String actorType,
+            String actorRef,
+            String subjectRef,
             Instant occurredAt,
+            String outcome,
             String payloadDigestSha256,
-            String prevHash) {
+            String prevHash,
+            Instant retentionUntil,
+            String correlationId) {
         String canonical = String.join(
                 "|",
                 tenantId,
                 Long.toString(sequenceNumber),
                 eventId.toString(),
                 eventType,
+                aggregateType,
                 aggregateId,
-                occurredAt.truncatedTo(ChronoUnit.MICROS).toString(),
+                actorType,
+                actorRef == null ? "" : actorRef,
+                subjectRef == null ? "" : subjectRef,
+                HASH_TIMESTAMP_FORMAT.format(occurredAt.truncatedTo(ChronoUnit.MICROS)),
+                outcome,
                 payloadDigestSha256,
-                prevHash);
+                prevHash,
+                HASH_TIMESTAMP_FORMAT.format(retentionUntil.truncatedTo(ChronoUnit.MICROS)),
+                correlationId == null ? "" : correlationId);
         return sha256Hex(canonical);
     }
 

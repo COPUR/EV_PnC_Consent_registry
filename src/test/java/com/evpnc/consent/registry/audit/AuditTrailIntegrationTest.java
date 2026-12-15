@@ -279,6 +279,17 @@ class AuditTrailIntegrationTest {
 
         schemaExecutor.executeInTenantSchemaVoid(TenantId.of(tenant), () ->
                 jdbcTemplate.update(
+                        "UPDATE audit_events SET outcome = 'DENY' WHERE sequence_number = 2"));
+
+        mockMvc.perform(get("/api/v1/audit/verify")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.valid").value(false))
+                .andExpect(jsonPath("$.brokenSequenceNumber").value(2));
+
+        schemaExecutor.executeInTenantSchemaVoid(TenantId.of(tenant), () ->
+                jdbcTemplate.update(
                         "UPDATE audit_events SET record_hash = ? WHERE sequence_number = 1",
                         "f".repeat(64)));
 

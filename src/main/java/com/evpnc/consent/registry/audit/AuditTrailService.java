@@ -214,19 +214,26 @@ public class AuditTrailService {
                     record.sequenceNumber(),
                     record.eventId(),
                     record.eventType(),
+                    record.aggregateType(),
                     record.aggregateId(),
+                    record.actorType(),
+                    record.actorRef(),
+                    record.subjectRef(),
                     record.occurredAt(),
+                    record.outcome(),
                     record.payloadDigestSha256(),
-                    record.prevHash());
+                    record.prevHash(),
+                    record.retentionUntil(),
+                    record.correlationId());
             if (!expectedRecordHash.equals(record.recordHash())) {
                 return invalid(verifiedCount, anchoredCount, record.sequenceNumber(),
                         expectedRecordHash, record.recordHash(), "Audit recordHash SHA-256 mismatch");
             }
-            if (record.retentionUntil().isBefore(record.occurredAt().plus(Duration.ofDays(retentionDays)))) {
+            if (!record.retentionUntil().isAfter(record.occurredAt())) {
                 return invalid(verifiedCount, anchoredCount, record.sequenceNumber(),
-                        record.occurredAt().plus(Duration.ofDays(retentionDays)).toString(),
+                        "retentionUntil > occurredAt",
                         record.retentionUntil().toString(),
-                        "Audit retentionBelowStatutoryMinimum");
+                        "Audit retentionUntil must be after occurredAt");
             }
             if (record.wormAnchor() != null) {
                 anchoredCount++;
