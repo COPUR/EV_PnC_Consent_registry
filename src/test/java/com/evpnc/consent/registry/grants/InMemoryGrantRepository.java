@@ -48,6 +48,19 @@ public class InMemoryGrantRepository implements GrantRepository {
     }
 
     @Override
+    public List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        String normalizedDriver = driverRef.trim();
+        int boundedLimit = Math.max(1, maxResults);
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId)
+                        && entry.grant().driverRef().equals(normalizedDriver))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .limit(boundedLimit)
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
     public List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId) {
         String normalizedDriver = driverRef.trim();
         String normalizedHub = hubId.trim().toLowerCase(Locale.ROOT);

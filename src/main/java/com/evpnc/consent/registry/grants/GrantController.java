@@ -93,6 +93,18 @@ public class GrantController {
                 .toList();
     }
 
+    @GetMapping("/reconfirmations")
+    public ResponseEntity<GrantService.PendingReconfirmationsSummary> listPendingReconfirmations(
+            @RequestHeader HttpHeaders headers,
+            @RequestParam(required = false) String driverRef) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        GrantService.PendingReconfirmationsSummary summary = grantService.findPendingReconfirmations(
+                scope.tenantId(), scope.principal(), driverRef);
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(summary);
+    }
+
     @GetMapping("/{grantId}")
     public ResponseEntity<GrantResponse> getGrant(
             @RequestHeader HttpHeaders headers,
@@ -129,6 +141,38 @@ public class GrantController {
                 .eTag("\"v" + revoked.version() + "\"")
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(GrantResponse.from(revoked, clock.instant()));
+    }
+
+    @PostMapping("/{grantId}/reconfirm")
+    public ResponseEntity<GrantResponse> reconfirmGrant(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable UUID grantId,
+            @RequestBody(required = false) ReconfirmGrantRequest request) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        String idempotencyKey = headers.getFirst(HEADER_IDEMPOTENCY_KEY);
+        ConsentGrant reconfirmed = grantService.reconfirmGrant(
+                new GrantService.ReconfirmGrantCommand(
+                        scope.tenantId(),
+                        scope.principal(),
+                        grantId,
+                        request != null ? request.expectedNoticeVersion() : null,
+                        request != null ? request.expectedNoticeContentHash() : null,
+                        request != null ? request.source() : null,
+                        request != null ? request.collectionMethod() : null,
+                        request != null ? request.language() : null,
+                        idempotencyKey));
+        return ResponseEntity.ok()
+                .eTag("\"v" + reconfirmed.version() + "\"")
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(GrantResponse.from(reconfirmed, clock.instant()));
+    }
+
+    public record ReconfirmGrantRequest(
+            String expectedNoticeVersion,
+            String expectedNoticeContentHash,
+            ConsentSource source,
+            CollectionMethod collectionMethod,
+            String language) {
     }
 
     public record CreateGrantRequest(

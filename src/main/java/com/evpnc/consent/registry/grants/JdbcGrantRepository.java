@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -77,6 +78,16 @@ public class JdbcGrantRepository implements GrantRepository {
     public List<ConsentGrant> findByTenant(TenantId tenantId) {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> grantRepository.findTop500ByOrderByCreatedSequenceDesc().stream()
+                        .map(entity -> toDomain(tenantId, entity)).toList());
+    }
+
+    @Override
+    public List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
+        String driver = driverRef.trim();
+        int boundedLimit = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> grantRepository.findByDriverRefOrderByCreatedSequenceDesc(
+                                driver, PageRequest.of(0, boundedLimit)).stream()
                         .map(entity -> toDomain(tenantId, entity)).toList());
     }
 

@@ -54,7 +54,7 @@ public class JdbcNoticeRepository implements NoticeRepository {
                     notice.noticeVersion(), notice.language(), notice.title(), notice.content(),
                     notice.contentHash(), notice.status().name(), notice.publishedBy(),
                     JdbcTimeMapper.toOffsetDateTime(notice.publishedAt()),
-                    JdbcTimeMapper.toOffsetDateTime(notice.updatedAt()), sequence);
+                    JdbcTimeMapper.toOffsetDateTime(notice.updatedAt()), notice.materialChange(), sequence);
             if (existing.isPresent()) {
                 aggregateTemplate.update(entity);
             } else {
@@ -153,7 +153,8 @@ public class JdbcNoticeRepository implements NoticeRepository {
         return new ConsentNotice(entity.noticeId(), tenantId, entity.purposeCode(), entity.noticeVersion(),
                 entity.language(), entity.title(), entity.content(), entity.contentHash(),
                 NoticeStatus.valueOf(entity.status()), entity.publishedBy(),
-                JdbcTimeMapper.toInstant(entity.publishedAt()), JdbcTimeMapper.toInstant(entity.updatedAt()));
+                JdbcTimeMapper.toInstant(entity.publishedAt()), JdbcTimeMapper.toInstant(entity.updatedAt()),
+                entity.materialChange());
     }
 
     private static Map<UUID, ConsentNotice> buildCanonicalNotices() {

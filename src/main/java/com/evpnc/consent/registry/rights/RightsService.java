@@ -2,18 +2,23 @@ package com.evpnc.consent.registry.rights;
 
 import com.evpnc.consent.registry.grants.ConsentGrant;
 import com.evpnc.consent.registry.grants.ConsentSource;
+import com.evpnc.consent.registry.grants.GrantRepository;
 import com.evpnc.consent.registry.grants.GrantService;
 import com.evpnc.consent.registry.grants.GrantStatus;
 import com.evpnc.consent.registry.grants.RevocationReasonCode;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.outbox.OutboxRepository;
 import com.evpnc.consent.registry.outbox.OutboxSupport;
+import com.evpnc.consent.registry.receipts.ConsentReceipt;
+import com.evpnc.consent.registry.receipts.ReceiptService;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,8 +52,13 @@ public class RightsService {
     private final Clock clock;
     private final OutboxRepository outboxRepository;
     private final ObjectMapper objectMapper;
+    private final GrantRepository grantRepository;
+    private final ReceiptService receiptService;
     private final String rightsRequestChangedTopic;
     private final int outboxMaxAttempts;
+    private final int maxListWindow;
+    private final int maxExportGrants;
+    private final Counter exportGeneratedCounter;
     private final ConcurrentMap<UUID, Object> requestLocks = new ConcurrentHashMap<>();
 
     public RightsService(
@@ -57,7 +67,22 @@ public class RightsService {
             TenantScopeService tenantScopeService,
             Clock clock) {
         this(rightsRepository, grantService, tenantScopeService, clock, Optional.empty(), Optional.empty(),
-                DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC, 0);
+                Optional.empty(), Optional.empty(), Optional.empty(),
+                DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC, 0, 200, 100);
+    }
+
+    public RightsService(
+            RightsRepository rightsRepository,
+            GrantService grantService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            String rightsRequestChangedTopic,
+            int outboxMaxAttempts) {
+        this(rightsRepository, grantService, tenantScopeService, clock, outboxRepository, objectMapper,
+                Optional.empty(), Optional.empty(), Optional.empty(),
+                rightsRequestChangedTopic, outboxMaxAttempts, 200, 100);
     }
 
     @Autowired
@@ -68,9 +93,14 @@ public class RightsService {
             Clock clock,
             Optional<OutboxRepository> outboxRepository,
             Optional<ObjectMapper> objectMapper,
+            Optional<GrantRepository> grantRepository,
+            Optional<ReceiptService> receiptService,
+            Optional<MeterRegistry> meterRegistry,
             @Value("${registry.kafka.topics.rights-request-changed:ev.consent.rights-request-changed.v1}")
             String rightsRequestChangedTopic,
-            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts) {
+            @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
+            @Value("${registry.rights.max-list-window:200}") int maxListWindow,
+            @Value("${registry.rights.max-export-grants:100}") int maxExportGrants) {
         this.rightsRepository = Objects.requireNonNull(rightsRepository, "rightsRepository must not be null");
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
         this.tenantScopeService = Objects.requireNonNull(
@@ -79,9 +109,16 @@ public class RightsService {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.outboxRepository = outboxRepository != null ? outboxRepository.orElse(null) : null;
         this.objectMapper = objectMapper != null ? objectMapper.orElseGet(ObjectMapper::new) : new ObjectMapper();
+        this.grantRepository = grantRepository != null ? grantRepository.orElse(null) : null;
+        this.receiptService = receiptService != null ? receiptService.orElse(null) : null;
         this.rightsRequestChangedTopic = (rightsRequestChangedTopic == null || rightsRequestChangedTopic.isBlank())
                 ? DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC : rightsRequestChangedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
+        this.maxListWindow = Math.max(1, maxListWindow);
+        this.maxExportGrants = Math.max(1, maxExportGrants);
+        this.exportGeneratedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.rights.export.generated").register(meterRegistry.get())
+                : null;
     }
 
     public SubmitRightsRequestResult submitRequest(SubmitRightsRequestCommand command) {
@@ -176,11 +213,102 @@ public class RightsService {
         String normalizedDriver = (effectiveDriverRef == null || effectiveDriverRef.isBlank())
                 ? null
                 : effectiveDriverRef.trim();
-        return rightsRepository.findByTenant(tenantId).stream()
-                .filter(req -> normalizedDriver == null || req.driverRef().equals(normalizedDriver))
+        List<RightsRequest> candidates = normalizedDriver != null
+                ? rightsRepository.findRecentByTenantAndDriver(tenantId, normalizedDriver, maxListWindow)
+                : rightsRepository.findRecentByTenant(tenantId, maxListWindow);
+        return candidates.stream()
                 .filter(req -> rightType == null || req.rightType() == rightType)
                 .filter(req -> status == null || req.status() == status)
                 .toList();
+    }
+
+    public RightsExportPayload exportRightsData(TenantId tenantId, PrincipalContext principal, UUID requestId) {
+        Objects.requireNonNull(requestId, "requestId must not be null");
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        RightsRequest request = requireByTenantAndId(tenantId, requestId);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, request.driverRef());
+        Instant now = clock.instant();
+        List<ConsentGrant> driverGrants = grantRepository != null
+                ? grantRepository.findRecentByTenantAndDriver(tenantId, request.driverRef(), maxExportGrants)
+                : grantService.listGrants(tenantId, principal, request.driverRef(), null).stream()
+                        .limit(maxExportGrants)
+                        .toList();
+        List<ConsentReceipt> receipts = new ArrayList<>();
+        if (receiptService != null) {
+            for (ConsentGrant grant : driverGrants) {
+                receipts.add(receiptService.requireLatestForGrant(tenantId, grant.grantId()));
+            }
+        }
+        List<GrantService.PendingReconfirmationItem> pendingReconfirmations =
+                grantService.findPendingReconfirmationsForDriver(tenantId, request.driverRef(), now);
+        if (exportGeneratedCounter != null) {
+            exportGeneratedCounter.increment();
+        }
+        return new RightsExportPayload(
+                request.requestId(),
+                tenantId.value(),
+                request.driverRef(),
+                request.rightType(),
+                request.status(),
+                request.submittedAt(),
+                request.targetDueAt(),
+                request.legalDueAt(),
+                now,
+                RightsRequest.TARGET_SLA.toDays(),
+                RightsRequest.LEGAL_SLA.toDays(),
+                List.copyOf(driverGrants),
+                List.copyOf(receipts),
+                pendingReconfirmations);
+    }
+
+    public RightsSlaSummary summarizeSla(TenantId tenantId, PrincipalContext principal, Instant asOfOverride) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        assertCanResolveRequests(principal);
+        Instant asOf = asOfOverride != null ? asOfOverride : clock.instant();
+        List<RightsRequest> fetched = rightsRepository.findRecentByTenant(tenantId, maxListWindow + 1);
+        boolean truncated = fetched.size() > maxListWindow;
+        List<RightsRequest> evaluated = truncated ? fetched.subList(0, maxListWindow) : fetched;
+        int openCount = 0;
+        int resolvedCount = 0;
+        int rejectedCount = 0;
+        int withinTarget7Day = 0;
+        int breachingTarget7Day = 0;
+        int withinLegal30Day = 0;
+        int breachingLegal30Day = 0;
+        for (RightsRequest req : evaluated) {
+            if (req.status() == RightsRequestStatus.OPEN) {
+                openCount++;
+            } else if (req.status() == RightsRequestStatus.RESOLVED) {
+                resolvedCount++;
+            } else if (req.status() == RightsRequestStatus.REJECTED) {
+                rejectedCount++;
+            }
+            Instant refTime = req.isClosed() && req.resolvedAt() != null ? req.resolvedAt() : asOf;
+            if (refTime.isAfter(req.targetDueAt())) {
+                breachingTarget7Day++;
+            } else {
+                withinTarget7Day++;
+            }
+            if (refTime.isAfter(req.legalDueAt())) {
+                breachingLegal30Day++;
+            } else {
+                withinLegal30Day++;
+            }
+        }
+        return new RightsSlaSummary(
+                tenantId.value(),
+                asOf,
+                RightsRequest.TARGET_SLA.toDays(),
+                RightsRequest.LEGAL_SLA.toDays(),
+                evaluated.size(),
+                truncated,
+                openCount,
+                resolvedCount,
+                rejectedCount,
+                withinTarget7Day,
+                breachingTarget7Day,
+                withinLegal30Day,
+                breachingLegal30Day);
     }
 
     public RightsRequest getRequest(TenantId tenantId, PrincipalContext principal, UUID requestId) {
@@ -389,5 +517,38 @@ public class RightsService {
             String resolutionSummary,
             String idempotencyKey,
             String correlationId) {
+    }
+
+    public record RightsExportPayload(
+            UUID requestId,
+            String tenantId,
+            String driverRef,
+            RightType rightType,
+            RightsRequestStatus status,
+            Instant submittedAt,
+            Instant targetDueAt,
+            Instant legalDueAt,
+            Instant exportedAt,
+            long targetSlaDays,
+            long legalMaxSlaDays,
+            List<ConsentGrant> grants,
+            List<ConsentReceipt> receipts,
+            List<GrantService.PendingReconfirmationItem> pendingReconfirmations) {
+    }
+
+    public record RightsSlaSummary(
+            String tenantId,
+            Instant asOf,
+            long targetSlaDays,
+            long legalMaxSlaDays,
+            int totalEvaluated,
+            boolean truncated,
+            int openCount,
+            int resolvedCount,
+            int rejectedCount,
+            int withinTarget7DayCount,
+            int breachingTarget7DayCount,
+            int withinLegal30DayCount,
+            int breachingLegal30DayCount) {
     }
 }

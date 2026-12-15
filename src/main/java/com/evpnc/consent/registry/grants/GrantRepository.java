@@ -16,6 +16,8 @@ public interface GrantRepository {
 
     List<ConsentGrant> findByTenant(TenantId tenantId);
 
+    List<ConsentGrant> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults);
+
     List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId);
 
     List<ConsentGrant> findByTenantDriverHubPurpose(

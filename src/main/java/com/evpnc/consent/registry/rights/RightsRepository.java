@@ -16,6 +16,10 @@ public interface RightsRepository {
 
     List<RightsRequest> findByTenant(TenantId tenantId);
 
+    List<RightsRequest> findRecentByTenant(TenantId tenantId, int maxResults);
+
+    List<RightsRequest> findRecentByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults);
+
     Optional<IdempotencyEntry> findIdempotencyEntry(TenantId tenantId, String scopedKey);
 
     void saveIdempotencyEntry(TenantId tenantId, String scopedKey, IdempotencyEntry entry);

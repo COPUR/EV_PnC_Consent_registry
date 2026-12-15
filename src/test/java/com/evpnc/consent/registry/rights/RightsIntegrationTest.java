@@ -283,6 +283,110 @@ class RightsIntegrationTest {
                 .andExpect(jsonPath("$.status").value("ACTIVE"));
     }
 
+    @Test
+    void accessExportIncludesBoundedGrantsReceiptsAndPendingMaterialReconfirmations() throws Exception {
+        String tenant = uniqueTenant("rights-export");
+        registerActiveSafeguard(tenant, "hubject");
+        String grantId = createGrant(tenant, "drv_export_001", "hubject", "ROAMING_TOKEN_SYNC");
+
+        mockMvc.perform(post("/api/v1/notices")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO")
+                        .header("X-Principal-Id", "dpo_notice_01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "purposeCode", "ROAMING_TOKEN_SYNC",
+                                "noticeVersion", "v2.1.0",
+                                "language", "tr",
+                                "title", "Material Export Notice",
+                                "content", "Materially updated third-country transfer notice.",
+                                "materialChange", true))))
+                .andExpect(status().isCreated());
+
+        MvcResult accessRes = mockMvc.perform(post("/api/v1/rights/requests")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_export_001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_export_001",
+                                "rightType", "ACCESS",
+                                "reason", "KVKK Art. 11 export request"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String requestId = objectMapper.readTree(accessRes.getResponse().getContentAsString())
+                .get("requestId").asString();
+
+        mockMvc.perform(get("/api/v1/rights/requests/" + requestId + "/export")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_intruder_002"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("PRINCIPAL_DRIVER_MISMATCH"));
+
+        mockMvc.perform(get("/api/v1/rights/requests/" + requestId + "/export")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_export_001"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.requestId").value(requestId))
+                .andExpect(jsonPath("$.driverRef").value("drv_export_001"))
+                .andExpect(jsonPath("$.rightType").value("ACCESS"))
+                .andExpect(jsonPath("$.targetSlaDays").value(7))
+                .andExpect(jsonPath("$.legalMaxSlaDays").value(30))
+                .andExpect(jsonPath("$.grants.length()").value(1))
+                .andExpect(jsonPath("$.grants[0].grantId").value(grantId))
+                .andExpect(jsonPath("$.receipts.length()").value(1))
+                .andExpect(jsonPath("$.pendingReconfirmations.length()").value(1))
+                .andExpect(jsonPath("$.pendingReconfirmations[0].activeNoticeVersion").value("v2.1.0"));
+    }
+
+    @Test
+    void slaSummaryReportsSevenDayTargetAndThirtyDayLegalComplianceWithRoleGuard() throws Exception {
+        String tenant = uniqueTenant("rights-sla");
+        MvcResult createdRes = mockMvc.perform(post("/api/v1/rights/requests")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_sla_001")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "driverRef", "drv_sla_001",
+                                "rightType", "RECTIFICATION",
+                                "preferredLanguage", "tr",
+                                "reason", "Correct preferred language to en"))))
+                .andExpect(status().isCreated())
+                .andReturn();
+        Instant submittedAt = Instant.parse(objectMapper.readTree(createdRes.getResponse().getContentAsString())
+                .get("submittedAt").asString());
+
+        mockMvc.perform(get("/api/v1/rights/requests/sla-summary")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", "drv_sla_001"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ROLE_NOT_AUTHORIZED"));
+
+        mockMvc.perform(get("/api/v1/rights/requests/sla-summary")
+                        .queryParam("asOf", submittedAt.plusSeconds(10L * 86400L).toString())
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.targetSlaDays").value(7))
+                .andExpect(jsonPath("$.legalMaxSlaDays").value(30))
+                .andExpect(jsonPath("$.totalEvaluated").value(1))
+                .andExpect(jsonPath("$.openCount").value(1))
+                .andExpect(jsonPath("$.breachingTarget7DayCount").value(1))
+                .andExpect(jsonPath("$.withinLegal30DayCount").value(1))
+                .andExpect(jsonPath("$.breachingLegal30DayCount").value(0));
+
+        mockMvc.perform(get("/api/v1/rights/requests/sla-summary")
+                        .queryParam("asOf", submittedAt.plusSeconds(31L * 86400L).toString())
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DPO"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.breachingLegal30DayCount").value(1));
+    }
+
     private String createGrant(
             String tenant,
             String driverRef,
