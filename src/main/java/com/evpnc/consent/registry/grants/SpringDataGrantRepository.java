@@ -13,7 +13,14 @@ public interface SpringDataGrantRepository extends ListCrudRepository<ConsentGra
 
     List<ConsentGrantEntity> findTop500ByOrderByCreatedSequenceDesc();
 
+    Slice<ConsentGrantEntity> findByOrderByCreatedSequenceDesc(Pageable pageable);
+
     Slice<ConsentGrantEntity> findByDriverRefOrderByCreatedSequenceDesc(String driverRef, Pageable pageable);
+
+    Slice<ConsentGrantEntity> findByHubIdOrderByCreatedSequenceDesc(String hubId, Pageable pageable);
+
+    Slice<ConsentGrantEntity> findByDriverRefAndHubIdOrderByCreatedSequenceDesc(
+            String driverRef, String hubId, Pageable pageable);
 
     List<ConsentGrantEntity> findByDriverRefAndStatusOrderByCreatedSequenceDesc(
             String driverRef, String status, Pageable pageable);

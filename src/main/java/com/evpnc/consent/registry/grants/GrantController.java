@@ -1,5 +1,6 @@
 package com.evpnc.consent.registry.grants;
 
+import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.safeguards.SafeguardMechanism;
 import com.evpnc.consent.registry.tenancy.TenantRequestResolver;
 import com.evpnc.consent.registry.tenancy.TenantRequestScope;
@@ -85,10 +86,13 @@ public class GrantController {
     public List<GrantResponse> listGrants(
             @RequestHeader HttpHeaders headers,
             @RequestParam(required = false) String driverRef,
-            @RequestParam(required = false) String hubId) {
+            @RequestParam(required = false) String hubId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
         Instant now = clock.instant();
-        return grantService.listGrants(scope.tenantId(), scope.principal(), driverRef, hubId).stream()
+        return grantService.listGrants(scope.tenantId(), scope.principal(), driverRef, hubId, page, size)
+                .stream()
                 .map(grant -> GrantResponse.from(grant, now))
                 .toList();
     }
@@ -115,6 +119,25 @@ public class GrantController {
                 .eTag("\"v" + grant.version() + "\"")
                 .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
                 .body(GrantResponse.from(grant, clock.instant()));
+    }
+
+    @GetMapping("/{grantId}/history")
+    public ResponseEntity<GrantHistoryResponse> getGrantHistory(
+            @RequestHeader HttpHeaders headers,
+            @PathVariable UUID grantId,
+            @RequestParam(required = false) Integer limit) {
+        TenantRequestScope scope = tenantRequestResolver.resolve(headers);
+        GrantService.GrantHistorySummary summary = grantService.getGrantHistory(
+                scope.tenantId(), scope.principal(), grantId, limit);
+        Instant now = clock.instant();
+        GrantHistoryResponse body = new GrantHistoryResponse(
+                GrantResponse.from(summary.grant(), now),
+                summary.receipts(),
+                summary.revocationEvents(),
+                summary.truncated());
+        return ResponseEntity.ok()
+                .header(TenantRequestResolver.HEADER_CORRELATION_ID, scope.correlationId())
+                .body(body);
     }
 
     @PostMapping("/{grantId}/revoke")
@@ -192,6 +215,13 @@ public class GrantController {
             RevocationReasonCode reasonCode,
             String initiatedBy,
             String reasonDetail) {
+    }
+
+    public record GrantHistoryResponse(
+            GrantResponse grant,
+            List<ConsentReceipt> receipts,
+            List<GrantRevokedEvent> revocationEvents,
+            boolean truncated) {
     }
 
     public record GrantResponse(

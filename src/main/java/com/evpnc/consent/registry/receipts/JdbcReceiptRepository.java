@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Slice;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.ObjectMapper;
@@ -58,6 +60,17 @@ public class JdbcReceiptRepository implements ReceiptRepository {
     public List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId) {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> repository.findByGrantIdOrderByVersionAsc(grantId).stream().map(this::toDomain).toList());
+    }
+
+    @Override
+    public PagedReceipts findByTenantAndGrantBounded(TenantId tenantId, UUID grantId, int maxResults) {
+        int safeMax = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> {
+            Slice<ConsentReceiptEntity> slice = repository.findByGrantIdOrderByVersionAsc(
+                    grantId, PageRequest.of(0, safeMax));
+            List<ConsentReceipt> items = slice.getContent().stream().map(this::toDomain).toList();
+            return new PagedReceipts(items, slice.hasNext());
+        });
     }
 
     @Override

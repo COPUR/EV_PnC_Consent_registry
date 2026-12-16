@@ -103,6 +103,34 @@ public class JdbcGrantRepository implements GrantRepository {
     }
 
     @Override
+    public List<ConsentGrant> findFiltered(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            int page,
+            int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, size);
+        String normDriver = (driverRef == null || driverRef.isBlank()) ? null : driverRef.trim();
+        String normHub = (hubId == null || hubId.isBlank()) ? null : hubId.trim().toLowerCase(Locale.ROOT);
+        PageRequest pageable = PageRequest.of(safePage, safeSize);
+        return schemaExecutor.executeInTenantSchema(tenantId, () -> {
+            Slice<ConsentGrantEntity> slice;
+            if (normDriver != null && normHub != null) {
+                slice = grantRepository.findByDriverRefAndHubIdOrderByCreatedSequenceDesc(
+                        normDriver, normHub, pageable);
+            } else if (normDriver != null) {
+                slice = grantRepository.findByDriverRefOrderByCreatedSequenceDesc(normDriver, pageable);
+            } else if (normHub != null) {
+                slice = grantRepository.findByHubIdOrderByCreatedSequenceDesc(normHub, pageable);
+            } else {
+                slice = grantRepository.findByOrderByCreatedSequenceDesc(pageable);
+            }
+            return slice.getContent().stream().map(entity -> toDomain(tenantId, entity)).toList();
+        });
+    }
+
+    @Override
     public List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
         String driver = driverRef.trim();
         int boundedLimit = Math.max(1, maxResults);
@@ -169,6 +197,19 @@ public class JdbcGrantRepository implements GrantRepository {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> revocationEventRepository.findAllByOrderByCreatedSequenceAsc().stream()
                         .map(entity -> toRevocationEvent(tenantId, entity)).toList());
+    }
+
+    @Override
+    public List<GrantRevokedEvent> findRevocationEventsByGrantBounded(
+            TenantId tenantId,
+            UUID grantId,
+            int maxResults) {
+        int safeMax = Math.max(1, maxResults);
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> revocationEventRepository.findByGrantIdOrderByCreatedSequenceAsc(
+                                grantId, PageRequest.of(0, safeMax)).stream()
+                        .map(entity -> toRevocationEvent(tenantId, entity))
+                        .toList());
     }
 
     private ConsentGrant toDomain(TenantId tenantId, ConsentGrantEntity entity) {

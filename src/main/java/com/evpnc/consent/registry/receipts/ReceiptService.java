@@ -140,6 +140,23 @@ public class ReceiptService {
         return receipts;
     }
 
+    public ReceiptRepository.PagedReceipts listForGrantBounded(
+            TenantId tenantId,
+            UUID grantId,
+            int maxResults) {
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        Objects.requireNonNull(grantId, "grantId must not be null");
+        ReceiptRepository.PagedReceipts page = receiptRepository.findByTenantAndGrantBounded(
+                tenantId, grantId, Math.max(1, maxResults));
+        if (page.receipts().isEmpty()) {
+            throw new DomainException(
+                    ErrorKind.NOT_FOUND,
+                    "RECEIPT_NOT_FOUND",
+                    "No consent receipt found for grant " + grantId + " in tenant scope");
+        }
+        return page;
+    }
+
     public List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds) {
         Objects.requireNonNull(tenantId, "tenantId must not be null");
         if (receiptIds == null || receiptIds.isEmpty()) {
