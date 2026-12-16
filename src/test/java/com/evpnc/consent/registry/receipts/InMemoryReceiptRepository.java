@@ -50,6 +50,16 @@ public class InMemoryReceiptRepository implements ReceiptRepository {
     }
 
     @Override
+    public PagedReceipts findByTenantAndGrantBounded(TenantId tenantId, UUID grantId, int maxResults) {
+        int safeMax = Math.max(1, maxResults);
+        List<ConsentReceipt> entries = findAllByTenantAndGrant(tenantId, grantId);
+        if (entries.size() <= safeMax) {
+            return new PagedReceipts(entries, false);
+        }
+        return new PagedReceipts(List.copyOf(entries.subList(0, safeMax)), true);
+    }
+
+    @Override
     public List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds) {
         if (receiptIds == null || receiptIds.isEmpty()) {
             return List.of();

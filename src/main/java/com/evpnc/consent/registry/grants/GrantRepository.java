@@ -20,6 +20,13 @@ public interface GrantRepository {
 
     PagedGrants findPagedByTenantAndDriver(TenantId tenantId, String driverRef, int page, int size);
 
+    List<ConsentGrant> findFiltered(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            int page,
+            int size);
+
     List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults);
 
     List<ConsentGrant> findByTenantDriverAndHub(TenantId tenantId, String driverRef, String hubId);
@@ -37,6 +44,11 @@ public interface GrantRepository {
     GrantRevokedEvent saveRevocationEvent(GrantRevokedEvent event);
 
     List<GrantRevokedEvent> findRevocationEventsByTenant(TenantId tenantId);
+
+    List<GrantRevokedEvent> findRevocationEventsByGrantBounded(
+            TenantId tenantId,
+            UUID grantId,
+            int maxResults);
 
     record IdempotencyEntry(String fingerprint, UUID grantId) {
     }

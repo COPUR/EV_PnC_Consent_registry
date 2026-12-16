@@ -17,5 +17,10 @@ public interface ReceiptRepository {
 
     List<ConsentReceipt> findAllByTenantAndGrant(TenantId tenantId, UUID grantId);
 
+    PagedReceipts findByTenantAndGrantBounded(TenantId tenantId, UUID grantId, int maxResults);
+
     List<ConsentReceipt> findByTenantAndIds(TenantId tenantId, Collection<UUID> receiptIds);
+
+    record PagedReceipts(List<ConsentReceipt> receipts, boolean hasMore) {
+    }
 }

@@ -72,6 +72,29 @@ public class InMemoryGrantRepository implements GrantRepository {
     }
 
     @Override
+    public List<ConsentGrant> findFiltered(
+            TenantId tenantId,
+            String driverRef,
+            String hubId,
+            int page,
+            int size) {
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, size);
+        String normDriver = (driverRef == null || driverRef.isBlank()) ? null : driverRef.trim();
+        String normHub = (hubId == null || hubId.isBlank()) ? null : hubId.trim().toLowerCase(Locale.ROOT);
+        long offset = (long) safePage * safeSize;
+        return grants.values().stream()
+                .filter(entry -> entry.grant().tenantId().equals(tenantId))
+                .filter(entry -> normDriver == null || entry.grant().driverRef().equals(normDriver))
+                .filter(entry -> normHub == null || entry.grant().hubId().equals(normHub))
+                .sorted(Comparator.comparingLong(StoredGrant::createdSequence).reversed())
+                .skip(offset)
+                .limit(safeSize)
+                .map(StoredGrant::grant)
+                .toList();
+    }
+
+    @Override
     public List<ConsentGrant> findRecentActiveByTenantAndDriver(TenantId tenantId, String driverRef, int maxResults) {
         String normalizedDriver = driverRef.trim();
         int boundedLimit = Math.max(1, maxResults);
@@ -139,6 +162,22 @@ public class InMemoryGrantRepository implements GrantRepository {
     public List<GrantRevokedEvent> findRevocationEventsByTenant(TenantId tenantId) {
         List<GrantRevokedEvent> events = revocationEvents.get(tenantId);
         return events == null ? List.of() : List.copyOf(events);
+    }
+
+    @Override
+    public List<GrantRevokedEvent> findRevocationEventsByGrantBounded(
+            TenantId tenantId,
+            UUID grantId,
+            int maxResults) {
+        int safeMax = Math.max(1, maxResults);
+        List<GrantRevokedEvent> events = revocationEvents.get(tenantId);
+        if (events == null) {
+            return List.of();
+        }
+        return events.stream()
+                .filter(event -> event.grantId().equals(grantId))
+                .limit(safeMax)
+                .toList();
     }
 
     private record TenantGrantKey(TenantId tenantId, UUID grantId) {

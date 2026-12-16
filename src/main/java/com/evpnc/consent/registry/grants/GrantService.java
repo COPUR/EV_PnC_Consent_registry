@@ -13,6 +13,7 @@ import com.evpnc.consent.registry.persistence.TenantSchemaExecutor;
 import com.evpnc.consent.registry.propagation.PropagationService;
 import com.evpnc.consent.registry.receipts.ConsentReceipt;
 import com.evpnc.consent.registry.receipts.ReceiptIssueCommand;
+import com.evpnc.consent.registry.receipts.ReceiptRepository;
 import com.evpnc.consent.registry.receipts.ReceiptService;
 import com.evpnc.consent.registry.receipts.ReceiptStatus;
 import com.evpnc.consent.registry.safeguards.SafeguardRecord;
@@ -70,7 +71,12 @@ public class GrantService {
     private final int outboxMaxAttempts;
     private final boolean materialReconfirmationEnabled;
     private final int maxReconfirmationScanGrants;
+    private final boolean historyEnabled;
+    private final int maxListWindow;
+    private final int maxHistoryWindow;
     private final Counter grantReconfirmedCounter;
+    private final Counter grantListedCounter;
+    private final Counter grantHistoryQueriedCounter;
     private final TenantSchemaExecutor schemaExecutor;
     private final AuditTrailService auditTrailService;
     private final Object[] grantLockStripes = createStripes(LOCK_STRIPES);
@@ -113,6 +119,21 @@ public class GrantService {
                 grantEventLoggedTopic, outboxMaxAttempts, true, 100);
     }
 
+    public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
+            SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
+            PropagationService propagationService, TenantScopeService tenantScopeService, Clock clock,
+            Optional<DecisionProjectionPublisher> projectionPublisher, Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper, Optional<MeterRegistry> meterRegistry,
+            Optional<TenantSchemaExecutor> schemaExecutor, Optional<AuditTrailService> auditTrailService,
+            String grantChangedTopic, String grantEventLoggedTopic, int outboxMaxAttempts,
+            boolean materialReconfirmationEnabled, int maxReconfirmationScanGrants) {
+        this(grantRepository, catalogueService, safeguardService, receiptService, noticeService,
+                propagationService, tenantScopeService, clock, projectionPublisher, outboxRepository,
+                objectMapper, meterRegistry, schemaExecutor, auditTrailService, grantChangedTopic,
+                grantEventLoggedTopic, outboxMaxAttempts, materialReconfirmationEnabled,
+                maxReconfirmationScanGrants, true, 100, 100);
+    }
+
     @Autowired
     public GrantService(GrantRepository grantRepository, CatalogueService catalogueService,
             SafeguardService safeguardService, ReceiptService receiptService, NoticeService noticeService,
@@ -126,7 +147,10 @@ public class GrantService {
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
             @Value("${registry.rights.material-reconfirmation-enabled:true}")
             boolean materialReconfirmationEnabled,
-            @Value("${registry.rights.max-reconfirmation-scan-grants:100}") int maxReconfirmationScanGrants) {
+            @Value("${registry.rights.max-reconfirmation-scan-grants:100}") int maxReconfirmationScanGrants,
+            @Value("${registry.grants.history-enabled:true}") boolean historyEnabled,
+            @Value("${registry.grants.max-list-window:100}") int maxListWindow,
+            @Value("${registry.grants.max-history-window:100}") int maxHistoryWindow) {
         this.grantRepository = Objects.requireNonNull(grantRepository, "grantRepository");
         this.catalogueService = Objects.requireNonNull(catalogueService, "catalogueService");
         this.safeguardService = Objects.requireNonNull(safeguardService, "safeguardService");
@@ -145,8 +169,17 @@ public class GrantService {
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
         this.materialReconfirmationEnabled = materialReconfirmationEnabled;
         this.maxReconfirmationScanGrants = Math.max(1, maxReconfirmationScanGrants);
+        this.historyEnabled = historyEnabled;
+        this.maxListWindow = Math.max(1, maxListWindow);
+        this.maxHistoryWindow = Math.max(1, maxHistoryWindow);
         this.grantReconfirmedCounter = (meterRegistry != null && meterRegistry.isPresent())
                 ? Counter.builder("consent.rights.grant.reconfirmed").register(meterRegistry.get())
+                : null;
+        this.grantListedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.grant.listed").register(meterRegistry.get())
+                : null;
+        this.grantHistoryQueriedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder("consent.grant.history.queried").register(meterRegistry.get())
                 : null;
         this.schemaExecutor = schemaExecutor != null ? schemaExecutor.orElse(null) : null;
         this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
@@ -815,6 +848,16 @@ public class GrantService {
             PrincipalContext principal,
             String driverRef,
             String hubId) {
+        return listGrants(tenantId, principal, driverRef, hubId, 0, maxListWindow);
+    }
+
+    public List<ConsentGrant> listGrants(
+            TenantId tenantId,
+            PrincipalContext principal,
+            String driverRef,
+            String hubId,
+            Integer page,
+            Integer size) {
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         String effectiveDriverRef = driverRef;
         if (principal.role() == PrincipalRole.DRIVER) {
@@ -833,10 +876,44 @@ public class GrantService {
         String normalizedHub = (hubId == null || hubId.isBlank())
                 ? null
                 : hubId.trim().toLowerCase(Locale.ROOT);
-        return grantRepository.findByTenant(tenantId).stream()
-                .filter(grant -> normalizedDriver == null || grant.driverRef().equals(normalizedDriver))
-                .filter(grant -> normalizedHub == null || grant.hubId().equals(normalizedHub))
-                .toList();
+        int safePage = page == null ? 0 : Math.max(0, page);
+        int requestedSize = size == null ? maxListWindow : Math.max(1, size);
+        int boundedSize = Math.min(requestedSize, maxListWindow);
+        List<ConsentGrant> grants = grantRepository.findFiltered(
+                tenantId, normalizedDriver, normalizedHub, safePage, boundedSize);
+        if (grantListedCounter != null) {
+            grantListedCounter.increment();
+        }
+        return grants;
+    }
+
+    public GrantHistorySummary getGrantHistory(
+            TenantId tenantId,
+            PrincipalContext principal,
+            UUID grantId,
+            Integer limit) {
+        if (!historyEnabled) {
+            throw new DomainException(
+                    ErrorKind.CONFLICT,
+                    "GRANT_HISTORY_DISABLED",
+                    "Grant history query is disabled by configuration");
+        }
+        ConsentGrant grant = getGrant(tenantId, principal, grantId);
+        int boundedLimit = limit == null
+                ? maxHistoryWindow
+                : Math.min(Math.max(1, limit), maxHistoryWindow);
+        ReceiptRepository.PagedReceipts pagedReceipts = receiptService.listForGrantBounded(
+                tenantId, grantId, boundedLimit);
+        List<GrantRevokedEvent> revocationEvents = grantRepository.findRevocationEventsByGrantBounded(
+                tenantId, grantId, boundedLimit);
+        if (grantHistoryQueriedCounter != null) {
+            grantHistoryQueriedCounter.increment();
+        }
+        return new GrantHistorySummary(
+                grant,
+                pagedReceipts.receipts(),
+                revocationEvents,
+                pagedReceipts.hasMore());
     }
 
     public Optional<ConsentGrant> findLatestGrantForEvaluation(
@@ -1129,5 +1206,12 @@ public class GrantService {
             Instant evaluatedAt,
             int pendingCount,
             List<PendingReconfirmationItem> grants) {
+    }
+
+    public record GrantHistorySummary(
+            ConsentGrant grant,
+            List<ConsentReceipt> receipts,
+            List<GrantRevokedEvent> revocationEvents,
+            boolean truncated) {
     }
 }
