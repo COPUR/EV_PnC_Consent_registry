@@ -12,6 +12,7 @@ metadata:
     - CON-36
     - CON-37
     - CON-38
+    - CON-39
     - CON-40
     - CON-41
   externalRegistration:
@@ -70,4 +71,12 @@ spec:
       additionalSpecs:
         - openapi/ev-guest-afir-v1.yaml
         - openapi/ev-consent-source-v1.yaml
+        - openapi/ev-eudi-pid-v1.yaml
+        - openapi/ev-data-act-sharing-v1.yaml
+        - openapi/ev-mandate-mcp-v1.yaml
       securitySchemes: [bearerJwt]
+    asyncapi:
+      version: "3.0.0"
+      specs:
+        - asyncapi/ev-data-act-events-v1.yaml
+        - asyncapi/ev-eudi-pid-events-v1.yaml

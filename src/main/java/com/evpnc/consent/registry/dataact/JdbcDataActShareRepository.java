@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -73,10 +75,14 @@ public class JdbcDataActShareRepository {
     }
 
     public List<DataActShare> findShares(TenantId tenantId, String driverRef) {
+        return findShares(tenantId, driverRef, PageRequest.of(0, 200));
+    }
+
+    public List<DataActShare> findShares(TenantId tenantId, String driverRef, Pageable pageable) {
         return schemaExecutor.executeInTenantSchema(tenantId, () -> {
             List<DataActShareEntity> rows = (driverRef == null || driverRef.isBlank())
-                    ? shareRepo.findAllByOrderByCreatedSequenceDesc()
-                    : shareRepo.findByDriverRefOrderByCreatedSequenceDesc(driverRef.trim());
+                    ? shareRepo.findAllByOrderByCreatedSequenceDesc(pageable)
+                    : shareRepo.findByDriverRefOrderByCreatedSequenceDesc(driverRef.trim(), pageable);
             return rows.stream().map(e -> toDomain(tenantId, e)).toList();
         });
     }
