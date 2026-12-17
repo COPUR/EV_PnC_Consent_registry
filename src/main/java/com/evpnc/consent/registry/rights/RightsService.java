@@ -1,12 +1,18 @@
 package com.evpnc.consent.registry.rights;
 
 import com.evpnc.consent.registry.audit.AuditTrailService;
+import com.evpnc.consent.registry.dataact.DataActShareService;
+import com.evpnc.consent.registry.dataact.DataActShareStatus;
+import com.evpnc.consent.registry.eudi.EudiIdentityService;
+import com.evpnc.consent.registry.eudi.EudiPidBindingStatus;
 import com.evpnc.consent.registry.grants.ConsentGrant;
 import com.evpnc.consent.registry.grants.ConsentSource;
 import com.evpnc.consent.registry.grants.GrantRepository;
 import com.evpnc.consent.registry.grants.GrantService;
 import com.evpnc.consent.registry.grants.GrantStatus;
 import com.evpnc.consent.registry.grants.RevocationReasonCode;
+import com.evpnc.consent.registry.mandate.MandateAndMcpService;
+import com.evpnc.consent.registry.mandate.MandateStatus;
 import com.evpnc.consent.registry.outbox.DeterministicEventId;
 import com.evpnc.consent.registry.outbox.OutboxRepository;
 import com.evpnc.consent.registry.outbox.OutboxSupport;
@@ -33,6 +39,9 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Consumer;
+import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -46,6 +55,8 @@ import tools.jackson.databind.ObjectMapper;
 public class RightsService {
 
     private static final String DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC = "ev.consent.rights-request-changed.v1";
+    public static final String METRIC_CASCADE_REVOKED = "evpnc.registry.rights.cascade.revoked";
+    private static final int MAX_CASCADE_PAGES = 100;
 
     private final RightsRepository rightsRepository;
     private final GrantService grantService;
@@ -56,11 +67,16 @@ public class RightsService {
     private final GrantRepository grantRepository;
     private final ReceiptService receiptService;
     private final AuditTrailService auditTrailService;
+    private final DataActShareService dataActShareService;
+    private final MandateAndMcpService mandateAndMcpService;
+    private final EudiIdentityService eudiIdentityService;
     private final String rightsRequestChangedTopic;
     private final int outboxMaxAttempts;
     private final int maxListWindow;
     private final int maxExportGrants;
+    private final boolean cascadeRevocationEnabled;
     private final Counter exportGeneratedCounter;
+    private final Counter cascadeRevokedCounter;
     private final ConcurrentMap<UUID, Object> requestLocks = new ConcurrentHashMap<>();
 
     public RightsService(
@@ -87,6 +103,27 @@ public class RightsService {
                 rightsRequestChangedTopic, outboxMaxAttempts, 200, 100);
     }
 
+    public RightsService(
+            RightsRepository rightsRepository,
+            GrantService grantService,
+            TenantScopeService tenantScopeService,
+            Clock clock,
+            Optional<OutboxRepository> outboxRepository,
+            Optional<ObjectMapper> objectMapper,
+            Optional<GrantRepository> grantRepository,
+            Optional<ReceiptService> receiptService,
+            Optional<MeterRegistry> meterRegistry,
+            Optional<AuditTrailService> auditTrailService,
+            String rightsRequestChangedTopic,
+            int outboxMaxAttempts,
+            int maxListWindow,
+            int maxExportGrants) {
+        this(rightsRepository, grantService, tenantScopeService, clock, outboxRepository, objectMapper,
+                grantRepository, receiptService, meterRegistry, auditTrailService,
+                Optional.empty(), Optional.empty(), Optional.empty(),
+                rightsRequestChangedTopic, outboxMaxAttempts, maxListWindow, maxExportGrants, true);
+    }
+
     @Autowired
     public RightsService(
             RightsRepository rightsRepository,
@@ -99,11 +136,15 @@ public class RightsService {
             Optional<ReceiptService> receiptService,
             Optional<MeterRegistry> meterRegistry,
             Optional<AuditTrailService> auditTrailService,
+            Optional<DataActShareService> dataActShareService,
+            Optional<MandateAndMcpService> mandateAndMcpService,
+            Optional<EudiIdentityService> eudiIdentityService,
             @Value("${registry.kafka.topics.rights-request-changed:ev.consent.rights-request-changed.v1}")
             String rightsRequestChangedTopic,
             @Value("${registry.outbox.max-attempts:0}") int outboxMaxAttempts,
             @Value("${registry.rights.max-list-window:200}") int maxListWindow,
-            @Value("${registry.rights.max-export-grants:100}") int maxExportGrants) {
+            @Value("${registry.rights.max-export-grants:100}") int maxExportGrants,
+            @Value("${registry.rights.cascade-revocation-enabled:true}") boolean cascadeRevocationEnabled) {
         this.rightsRepository = Objects.requireNonNull(rightsRepository, "rightsRepository must not be null");
         this.grantService = Objects.requireNonNull(grantService, "grantService must not be null");
         this.tenantScopeService = Objects.requireNonNull(
@@ -115,13 +156,22 @@ public class RightsService {
         this.grantRepository = grantRepository != null ? grantRepository.orElse(null) : null;
         this.receiptService = receiptService != null ? receiptService.orElse(null) : null;
         this.auditTrailService = auditTrailService != null ? auditTrailService.orElse(null) : null;
+        this.dataActShareService = dataActShareService != null ? dataActShareService.orElse(null) : null;
+        this.mandateAndMcpService = mandateAndMcpService != null ? mandateAndMcpService.orElse(null) : null;
+        this.eudiIdentityService = eudiIdentityService != null ? eudiIdentityService.orElse(null) : null;
         this.rightsRequestChangedTopic = (rightsRequestChangedTopic == null || rightsRequestChangedTopic.isBlank())
                 ? DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC : rightsRequestChangedTopic.trim();
         this.outboxMaxAttempts = Math.max(0, outboxMaxAttempts);
         this.maxListWindow = Math.max(1, maxListWindow);
         this.maxExportGrants = Math.max(1, maxExportGrants);
+        this.cascadeRevocationEnabled = cascadeRevocationEnabled;
         this.exportGeneratedCounter = (meterRegistry != null && meterRegistry.isPresent())
                 ? Counter.builder("consent.rights.export.generated").register(meterRegistry.get())
+                : null;
+        this.cascadeRevokedCounter = (meterRegistry != null && meterRegistry.isPresent())
+                ? Counter.builder(METRIC_CASCADE_REVOKED)
+                        .description("Cascaded Data Act, mandate, and EUDI revocations triggered by rights resolution")
+                        .register(meterRegistry.get())
                 : null;
     }
 
@@ -420,6 +470,12 @@ public class RightsService {
                         command.principal(),
                         command.correlationId(),
                         now);
+                if (cascadeRevocationEnabled) {
+                    cascadeRevokeRelatedAuthorizations(
+                            existing,
+                            command.principal(),
+                            command.correlationId());
+                }
             }
 
             RightsRequest updated = existing.transition(
@@ -519,6 +575,68 @@ public class RightsService {
             revokedIds.add(revoked.grantId());
         }
         return List.copyOf(revokedIds);
+    }
+
+    private void cascadeRevokeRelatedAuthorizations(
+            RightsRequest request,
+            PrincipalContext principal,
+            String correlationId) {
+        String reason = "Auto-revoked upon resolving " + request.rightType().name()
+                + " rights request " + request.requestId();
+        String traceparent = OutboxSupport.resolveOrGenerateTraceparent(null);
+        Set<UUID> scopedGrantIds = request.targetGrantIds();
+        if (dataActShareService != null) {
+            cascadePagedRevocations(
+                    page -> dataActShareService.listShares(
+                            request.tenantId(), principal, request.driverRef(), page, null),
+                    share -> (share.status() == DataActShareStatus.ACTIVE
+                            || share.status() == DataActShareStatus.PENDING_CONFIRMATION)
+                            && (scopedGrantIds.isEmpty()
+                            || (share.grantId() != null && scopedGrantIds.contains(share.grantId()))),
+                    share -> dataActShareService.revokeShare(
+                            request.tenantId(), principal, share.shareId(), reason, correlationId, traceparent));
+        }
+        if (mandateAndMcpService != null && scopedGrantIds.isEmpty()) {
+            cascadePagedRevocations(
+                    page -> mandateAndMcpService.listMandatesByDriver(
+                            request.tenantId(), principal, request.driverRef(), page, null),
+                    view -> view.effectiveStatus() == MandateStatus.ACTIVE,
+                    view -> mandateAndMcpService.revokeMandate(
+                            request.tenantId(), principal, view.mandate().mandateId(), reason));
+        }
+        if (eudiIdentityService != null && request.rightType() == RightType.ERASURE && scopedGrantIds.isEmpty()) {
+            cascadePagedRevocations(
+                    page -> eudiIdentityService.listBindings(
+                            request.tenantId(), principal, request.driverRef(), page, null),
+                    binding -> binding.status() == EudiPidBindingStatus.BOUND,
+                    binding -> eudiIdentityService.revokeBinding(
+                            request.tenantId(), principal, binding.bindingId(),
+                            reason, correlationId, traceparent));
+        }
+    }
+
+    private <T> void cascadePagedRevocations(
+            IntFunction<List<T>> pageFetcher,
+            Predicate<T> revocablePredicate,
+            Consumer<T> revoker) {
+        for (int page = 0; page < MAX_CASCADE_PAGES; page++) {
+            List<T> batch = pageFetcher.apply(page);
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (T item : batch) {
+                if (revocablePredicate.test(item)) {
+                    revoker.accept(item);
+                    recordCascadeMetric();
+                }
+            }
+        }
+    }
+
+    private void recordCascadeMetric() {
+        if (cascadeRevokedCounter != null) {
+            cascadeRevokedCounter.increment();
+        }
     }
 
     private RightsRequest requireByTenantAndId(TenantId tenantId, UUID requestId) {
