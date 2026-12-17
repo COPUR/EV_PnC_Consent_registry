@@ -32,6 +32,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
@@ -61,11 +63,24 @@ public class MandateAndMcpService {
     private final OutboxRepository outboxRepo;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final int defaultPageSize;
+    private final int maxListWindow;
 
     public MandateAndMcpService(JdbcMandateRepository repo, GrantRepository grantRepo,
             SafeguardService safeguardService, CatalogueService catalogueService,
             TenantScopeService tenantScopeService, OutboxRepository outboxRepo,
             ObjectMapper objectMapper, Clock clock) {
+        this(repo, grantRepo, safeguardService, catalogueService, tenantScopeService,
+                outboxRepo, objectMapper, clock, 50, 200);
+    }
+
+    @Autowired
+    public MandateAndMcpService(JdbcMandateRepository repo, GrantRepository grantRepo,
+            SafeguardService safeguardService, CatalogueService catalogueService,
+            TenantScopeService tenantScopeService, OutboxRepository outboxRepo,
+            ObjectMapper objectMapper, Clock clock,
+            @Value("${registry.evj.default-page-size:50}") int defaultPageSize,
+            @Value("${registry.evj.max-list-window:200}") int maxListWindow) {
         this.repo = repo;
         this.grantRepo = grantRepo;
         this.safeguardService = safeguardService;
@@ -74,6 +89,8 @@ public class MandateAndMcpService {
         this.outboxRepo = outboxRepo;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.defaultPageSize = Math.max(1, defaultPageSize);
+        this.maxListWindow = Math.max(1, maxListWindow);
     }
 
     public List<McpToolDescriptor> listTools() {
@@ -131,7 +148,7 @@ public class MandateAndMcpService {
             TenantId tenantId, PrincipalContext principal, String driverRef, Integer page, Integer size) {
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
         tenantScopeService.assertPrincipalCanActForDriver(principal, driverRef);
-        Pageable pageable = EvjListBounds.toPageRequest(page, size, 50, 200);
+        Pageable pageable = EvjListBounds.toPageRequest(page, size, defaultPageSize, maxListWindow);
         Instant now = clock.instant();
         return repo.findMandatesByDriver(tenantId, driverRef.trim(), pageable).stream()
                 .map(m -> toView(tenantId, m, now))

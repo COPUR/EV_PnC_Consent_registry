@@ -39,6 +39,9 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.Consumer;
+import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -53,6 +56,7 @@ public class RightsService {
 
     private static final String DEFAULT_RIGHTS_REQUEST_CHANGED_TOPIC = "ev.consent.rights-request-changed.v1";
     public static final String METRIC_CASCADE_REVOKED = "evpnc.registry.rights.cascade.revoked";
+    private static final int MAX_CASCADE_PAGES = 100;
 
     private final RightsRepository rightsRepository;
     private final GrantService grantService;
@@ -581,37 +585,54 @@ public class RightsService {
                 + " rights request " + request.requestId();
         String traceparent = OutboxSupport.resolveOrGenerateTraceparent(null);
         Set<UUID> scopedGrantIds = request.targetGrantIds();
+        int pageSize = Math.min(maxListWindow, 200);
         if (dataActShareService != null) {
-            for (DataActShareService.ShareView share : dataActShareService.listShares(
-                    request.tenantId(), principal, request.driverRef(), 0, maxListWindow)) {
-                boolean activeOrPending = share.status() == DataActShareStatus.ACTIVE
-                        || share.status() == DataActShareStatus.PENDING_CONFIRMATION;
-                boolean matchesScope = scopedGrantIds.isEmpty() || scopedGrantIds.contains(share.grantId());
-                if (activeOrPending && matchesScope) {
-                    dataActShareService.revokeShare(
-                            request.tenantId(), principal, share.shareId(), reason, correlationId, traceparent);
-                    recordCascadeMetric();
-                }
-            }
+            cascadePagedRevocations(
+                    page -> dataActShareService.listShares(
+                            request.tenantId(), principal, request.driverRef(), page, pageSize),
+                    pageSize,
+                    share -> (share.status() == DataActShareStatus.ACTIVE
+                            || share.status() == DataActShareStatus.PENDING_CONFIRMATION)
+                            && (scopedGrantIds.isEmpty() || scopedGrantIds.contains(share.grantId())),
+                    share -> dataActShareService.revokeShare(
+                            request.tenantId(), principal, share.shareId(), reason, correlationId, traceparent));
         }
         if (mandateAndMcpService != null && scopedGrantIds.isEmpty()) {
-            for (MandateAndMcpService.MandateView view : mandateAndMcpService.listMandatesByDriver(
-                    request.tenantId(), principal, request.driverRef(), 0, maxListWindow)) {
-                if (view.effectiveStatus() == MandateStatus.ACTIVE) {
-                    mandateAndMcpService.revokeMandate(
-                            request.tenantId(), principal, view.mandate().mandateId(), reason);
+            cascadePagedRevocations(
+                    page -> mandateAndMcpService.listMandatesByDriver(
+                            request.tenantId(), principal, request.driverRef(), page, pageSize),
+                    pageSize,
+                    view -> view.effectiveStatus() == MandateStatus.ACTIVE,
+                    view -> mandateAndMcpService.revokeMandate(
+                            request.tenantId(), principal, view.mandate().mandateId(), reason));
+        }
+        if (eudiIdentityService != null && request.rightType() == RightType.ERASURE && scopedGrantIds.isEmpty()) {
+            cascadePagedRevocations(
+                    page -> eudiIdentityService.listBindings(
+                            request.tenantId(), principal, request.driverRef(), page, pageSize),
+                    pageSize,
+                    binding -> binding.status() == EudiPidBindingStatus.BOUND,
+                    binding -> eudiIdentityService.revokeBinding(
+                            request.tenantId(), principal, binding.bindingId(),
+                            reason, correlationId, traceparent));
+        }
+    }
+
+    private <T> void cascadePagedRevocations(
+            IntFunction<List<T>> pageFetcher,
+            int pageSize,
+            Predicate<T> revocablePredicate,
+            Consumer<T> revoker) {
+        for (int page = 0; page < MAX_CASCADE_PAGES; page++) {
+            List<T> batch = pageFetcher.apply(page);
+            for (T item : batch) {
+                if (revocablePredicate.test(item)) {
+                    revoker.accept(item);
                     recordCascadeMetric();
                 }
             }
-        }
-        if (eudiIdentityService != null && request.rightType() == RightType.ERASURE && scopedGrantIds.isEmpty()) {
-            for (EudiIdentityService.BindingView binding : eudiIdentityService.listBindings(
-                    request.tenantId(), principal, request.driverRef(), 0, maxListWindow)) {
-                if (binding.status() == EudiPidBindingStatus.BOUND) {
-                    eudiIdentityService.revokeBinding(
-                            request.tenantId(), principal, binding.bindingId(), reason, correlationId, traceparent);
-                    recordCascadeMetric();
-                }
+            if (batch.size() < pageSize) {
+                break;
             }
         }
     }

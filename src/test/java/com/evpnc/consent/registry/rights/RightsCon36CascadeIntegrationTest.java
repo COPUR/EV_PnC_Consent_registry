@@ -37,7 +37,10 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:rights_con36_it;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
-                + "CASE_INSENSITIVE_IDENTIFIERS=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1"
+                + "CASE_INSENSITIVE_IDENTIFIERS=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1",
+        "registry.rights.max-list-window=2",
+        "registry.evj.max-list-window=2",
+        "registry.evj.default-page-size=2"
 })
 @AutoConfigureMockMvc
 class RightsCon36CascadeIntegrationTest {
@@ -100,6 +103,62 @@ class RightsCon36CascadeIntegrationTest {
                 .isGreaterThanOrEqualTo(3.0d);
     }
 
+    @Test
+    void multiPageCascadeDrainsBeyondWindowAndTargetGrantIdsScopeLeavesOthersActive() throws Exception {
+        String tenant = "tr-con36-pg-" + UUID.randomUUID().toString().substring(0, 8);
+        String driver = "drv_con36_pg_01";
+        TenantId tid = TenantId.of(tenant);
+        Instant now = Instant.now();
+
+        UUID targetGrantId = UUID.randomUUID();
+        UUID otherGrantId = UUID.randomUUID();
+        String scopedReqBody = objectMapper.writeValueAsString(Map.of(
+                "driverRef", driver,
+                "rightType", "WITHDRAWAL",
+                "targetGrantIds", Set.of(targetGrantId),
+                "reason", "Scoped withdrawal",
+                "preferredLanguage", "tr",
+                "channel", "MOBILE_APP"));
+        MvcResult scopedSub = mockMvc.perform(post("/api/v1/rights/requests")
+                        .header("X-Tenant-Id", tenant)
+                        .header("X-Principal-Role", "DRIVER")
+                        .header("X-Principal-Id", driver)
+                        .header("Idempotency-Key", "idem-scoped-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(scopedReqBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String scopedReqId = objectMapper.readTree(scopedSub.getResponse().getContentAsString())
+                .get("requestId").asString();
+
+        UUID targetShareId = seedActiveDataActShareForGrant(tid, driver, targetGrantId, now);
+        UUID otherShareId = seedActiveDataActShareForGrant(tid, driver, otherGrantId, now);
+        UUID keptMandateId = seedActiveMandate(tid, driver, now);
+        resolveRightsRequest(tenant, scopedReqId);
+
+        assertThat(dataActRepository.findShare(tid, targetShareId).orElseThrow().status())
+                .isEqualTo(DataActShareStatus.REVOKED);
+        assertThat(dataActRepository.findShare(tid, otherShareId).orElseThrow().status())
+                .isEqualTo(DataActShareStatus.ACTIVE);
+        assertThat(mandateRepository.findMandate(tid, keptMandateId).orElseThrow().status())
+                .isEqualTo(MandateStatus.ACTIVE);
+
+        // Full ERASURE with 3 mandates (> max-list-window=2) revokes across both page 0 and page 1.
+        String fullReqId = submitRightsRequest(tenant, driver, "ERASURE");
+        UUID mandate2 = seedActiveMandate(tid, driver, now.plusSeconds(1));
+        UUID mandate3 = seedActiveMandate(tid, driver, now.plusSeconds(2));
+        resolveRightsRequest(tenant, fullReqId);
+
+        assertThat(dataActRepository.findShare(tid, otherShareId).orElseThrow().status())
+                .isEqualTo(DataActShareStatus.REVOKED);
+        assertThat(mandateRepository.findMandate(tid, keptMandateId).orElseThrow().status())
+                .isEqualTo(MandateStatus.REVOKED);
+        assertThat(mandateRepository.findMandate(tid, mandate2).orElseThrow().status())
+                .isEqualTo(MandateStatus.REVOKED);
+        assertThat(mandateRepository.findMandate(tid, mandate3).orElseThrow().status())
+                .isEqualTo(MandateStatus.REVOKED);
+    }
+
     private String submitRightsRequest(String tenant, String driver, String rightType) throws Exception {
         String submitBody = objectMapper.writeValueAsString(Map.of(
                 "driverRef", driver,
@@ -135,10 +194,15 @@ class RightsCon36CascadeIntegrationTest {
     }
 
     private UUID seedActiveDataActShare(TenantId tenantId, String driver, Instant now) {
+        return seedActiveDataActShareForGrant(tenantId, driver, UUID.randomUUID(), now);
+    }
+
+    private UUID seedActiveDataActShareForGrant(
+            TenantId tenantId, String driver, UUID grantId, Instant now) {
         UUID shareId = UUID.randomUUID();
         DataActShare share = new DataActShare(
                 shareId, tenantId, driver, "veh_1", "rcp-fleet", "Fleet Analytics", "hubject",
-                "DATA_ACT_VEHICLE_CHARGING_SHARE", UUID.randomUUID(), null,
+                "DATA_ACT_VEHICLE_CHARGING_SHARE", grantId, null,
                 Set.of("VEHICLE_TELEMETRY_SUMMARY", "CDR_SUMMARY"),
                 DataActShareStatus.ACTIVE, true, driver, now, null, null,
                 now.plusSeconds(86400), now, now);
