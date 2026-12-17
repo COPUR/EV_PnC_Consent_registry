@@ -53,7 +53,8 @@ class RightsCon36CascadeIntegrationTest {
     @Autowired private MeterRegistry meterRegistry;
 
     @Test
-    void withdrawalCascadesToDataActSharesAndMandatesWhileKeepingStatutoryEudiBindingActive() throws Exception {
+    void rc01WithdrawalCascadesToDataActSharesAndMandatesWhileKeepingStatutoryEudiBindingActive()
+            throws Exception {
         String tenant = "tr-con36-wd-" + UUID.randomUUID().toString().substring(0, 8);
         String driver = "drv_con36_wd_01";
         TenantId tid = TenantId.of(tenant);
@@ -78,7 +79,7 @@ class RightsCon36CascadeIntegrationTest {
     }
 
     @Test
-    void erasureCascadesToDataActSharesMandatesAndEudiPidBindingsWithMetrics() throws Exception {
+    void rc01ErasureCascadesToDataActSharesMandatesAndEudiPidBindingsWithMetrics() throws Exception {
         String tenant = "tr-con36-er-" + UUID.randomUUID().toString().substring(0, 8);
         String driver = "drv_con36_er_01";
         TenantId tid = TenantId.of(tenant);
@@ -104,7 +105,7 @@ class RightsCon36CascadeIntegrationTest {
     }
 
     @Test
-    void multiPageCascadeDrainsBeyondWindowAndTargetGrantIdsScopeLeavesOthersActive() throws Exception {
+    void rc01MultiPageCascadeDrainsBeyondWindowAndTargetGrantIdsScopeLeavesOthersActive() throws Exception {
         String tenant = "tr-con36-pg-" + UUID.randomUUID().toString().substring(0, 8);
         String driver = "drv_con36_pg_01";
         TenantId tid = TenantId.of(tenant);

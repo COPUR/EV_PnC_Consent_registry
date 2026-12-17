@@ -585,23 +585,21 @@ public class RightsService {
                 + " rights request " + request.requestId();
         String traceparent = OutboxSupport.resolveOrGenerateTraceparent(null);
         Set<UUID> scopedGrantIds = request.targetGrantIds();
-        int pageSize = Math.min(maxListWindow, 200);
         if (dataActShareService != null) {
             cascadePagedRevocations(
                     page -> dataActShareService.listShares(
-                            request.tenantId(), principal, request.driverRef(), page, pageSize),
-                    pageSize,
+                            request.tenantId(), principal, request.driverRef(), page, null),
                     share -> (share.status() == DataActShareStatus.ACTIVE
                             || share.status() == DataActShareStatus.PENDING_CONFIRMATION)
-                            && (scopedGrantIds.isEmpty() || scopedGrantIds.contains(share.grantId())),
+                            && (scopedGrantIds.isEmpty()
+                            || (share.grantId() != null && scopedGrantIds.contains(share.grantId()))),
                     share -> dataActShareService.revokeShare(
                             request.tenantId(), principal, share.shareId(), reason, correlationId, traceparent));
         }
         if (mandateAndMcpService != null && scopedGrantIds.isEmpty()) {
             cascadePagedRevocations(
                     page -> mandateAndMcpService.listMandatesByDriver(
-                            request.tenantId(), principal, request.driverRef(), page, pageSize),
-                    pageSize,
+                            request.tenantId(), principal, request.driverRef(), page, null),
                     view -> view.effectiveStatus() == MandateStatus.ACTIVE,
                     view -> mandateAndMcpService.revokeMandate(
                             request.tenantId(), principal, view.mandate().mandateId(), reason));
@@ -609,8 +607,7 @@ public class RightsService {
         if (eudiIdentityService != null && request.rightType() == RightType.ERASURE && scopedGrantIds.isEmpty()) {
             cascadePagedRevocations(
                     page -> eudiIdentityService.listBindings(
-                            request.tenantId(), principal, request.driverRef(), page, pageSize),
-                    pageSize,
+                            request.tenantId(), principal, request.driverRef(), page, null),
                     binding -> binding.status() == EudiPidBindingStatus.BOUND,
                     binding -> eudiIdentityService.revokeBinding(
                             request.tenantId(), principal, binding.bindingId(),
@@ -620,19 +617,18 @@ public class RightsService {
 
     private <T> void cascadePagedRevocations(
             IntFunction<List<T>> pageFetcher,
-            int pageSize,
             Predicate<T> revocablePredicate,
             Consumer<T> revoker) {
         for (int page = 0; page < MAX_CASCADE_PAGES; page++) {
             List<T> batch = pageFetcher.apply(page);
+            if (batch.isEmpty()) {
+                break;
+            }
             for (T item : batch) {
                 if (revocablePredicate.test(item)) {
                     revoker.accept(item);
                     recordCascadeMetric();
                 }
-            }
-            if (batch.size() < pageSize) {
-                break;
             }
         }
     }
