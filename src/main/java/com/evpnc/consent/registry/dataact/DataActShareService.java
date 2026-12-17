@@ -11,10 +11,12 @@ import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.safeguards.SafeguardService;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
+import com.evpnc.consent.registry.shared.EvjListBounds;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.PrincipalRole;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,6 +34,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -56,20 +59,34 @@ public class DataActShareService {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String dataActTopic;
+    private final int defaultPageSize;
+    private final int maxListWindow;
+    private final MeterRegistry meterRegistry;
 
     public DataActShareService(JdbcDataActShareRepository repo, GrantRepository grantRepo,
             SafeguardService safeguardService, CatalogueService catalogueService,
             TenantScopeService tenantScopeService, OutboxRepository outboxRepo,
             ObjectMapper objectMapper, Clock clock) {
         this(repo, grantRepo, safeguardService, catalogueService, tenantScopeService, outboxRepo,
-                objectMapper, clock, DEFAULT_TOPIC);
+                objectMapper, clock, DEFAULT_TOPIC, 50, 200, Optional.empty());
+    }
+
+    public DataActShareService(JdbcDataActShareRepository repo, GrantRepository grantRepo,
+            SafeguardService safeguardService, CatalogueService catalogueService,
+            TenantScopeService tenantScopeService, OutboxRepository outboxRepo, ObjectMapper objectMapper,
+            Clock clock, String topic) {
+        this(repo, grantRepo, safeguardService, catalogueService, tenantScopeService, outboxRepo,
+                objectMapper, clock, topic, 50, 200, Optional.empty());
     }
 
     @Autowired
     public DataActShareService(JdbcDataActShareRepository repo, GrantRepository grantRepo,
             SafeguardService safeguardService, CatalogueService catalogueService,
             TenantScopeService tenantScopeService, OutboxRepository outboxRepo, ObjectMapper objectMapper,
-            Clock clock, @Value("${con.kafka.topic.data-act-share-changed:" + DEFAULT_TOPIC + "}") String topic) {
+            Clock clock, @Value("${con.kafka.topic.data-act-share-changed:" + DEFAULT_TOPIC + "}") String topic,
+            @Value("${registry.evj.default-page-size:50}") int defaultPageSize,
+            @Value("${registry.evj.max-list-window:200}") int maxListWindow,
+            Optional<MeterRegistry> meterRegistry) {
         this.repo = repo;
         this.grantRepo = grantRepo;
         this.safeguardService = safeguardService;
@@ -79,6 +96,9 @@ public class DataActShareService {
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.dataActTopic = (topic == null || topic.isBlank()) ? DEFAULT_TOPIC : topic.trim();
+        this.defaultPageSize = defaultPageSize;
+        this.maxListWindow = maxListWindow;
+        this.meterRegistry = meterRegistry.orElse(null);
     }
 
     public CreateShareResult createShare(TenantId tenantId, PrincipalContext principal, String idempotencyKey,
@@ -149,7 +169,14 @@ public class DataActShareService {
     }
 
     public List<ShareView> listShares(TenantId tenantId, PrincipalContext principal, String driverRef) {
+        return listShares(tenantId, principal, driverRef, null, null);
+    }
+
+    public List<ShareView> listShares(
+            TenantId tenantId, PrincipalContext principal, String driverRef, Integer page, Integer size) {
+        long started = System.nanoTime();
         tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        Pageable pageable = EvjListBounds.toPageRequest(page, size, defaultPageSize, maxListWindow);
         String effectiveDriver = driverRef;
         if (effectiveDriver != null && !effectiveDriver.isBlank()) {
             tenantScopeService.assertPrincipalCanActForDriver(principal, effectiveDriver.trim());
@@ -158,9 +185,11 @@ public class DataActShareService {
             effectiveDriver = principal.principalId();
         }
         Instant now = clock.instant();
-        return repo.findShares(tenantId, effectiveDriver).stream()
+        List<ShareView> result = repo.findShares(tenantId, effectiveDriver, pageable).stream()
                 .map(s -> toView(s, now, null))
                 .toList();
+        EvjListBounds.recordListLatency(meterRegistry, "data_act_shares", started);
+        return result;
     }
 
     public ShareView confirmShare(TenantId tenantId, PrincipalContext principal, String idempotencyKey,

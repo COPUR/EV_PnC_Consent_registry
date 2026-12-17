@@ -69,9 +69,12 @@ public class EudiIdentityController {
 
     @GetMapping("/bindings")
     public List<EudiIdentityService.BindingView> listBindings(
-            @RequestHeader HttpHeaders headers, @RequestParam(required = false) String driverRef) {
+            @RequestHeader HttpHeaders headers,
+            @RequestParam(required = false) String driverRef,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
         TenantRequestScope scope = tenantRequestResolver.resolve(headers);
-        return service.listBindings(scope.tenantId(), scope.principal(), driverRef);
+        return service.listBindings(scope.tenantId(), scope.principal(), driverRef, page, size);
     }
 
     @GetMapping("/bindings/{bindingId}")

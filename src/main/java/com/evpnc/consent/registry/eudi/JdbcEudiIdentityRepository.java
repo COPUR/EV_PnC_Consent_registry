@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -91,10 +93,14 @@ public class JdbcEudiIdentityRepository {
     }
 
     public List<EudiPidBinding> findBindings(TenantId tenantId, String driverRef) {
+        return findBindings(tenantId, driverRef, PageRequest.of(0, 200));
+    }
+
+    public List<EudiPidBinding> findBindings(TenantId tenantId, String driverRef, Pageable pageable) {
         return schemaExecutor.executeInTenantSchema(tenantId, () -> {
             List<EudiPidBindingEntity> rows = (driverRef == null || driverRef.isBlank())
-                    ? bindingRepo.findAllByOrderByCreatedSequenceDesc()
-                    : bindingRepo.findByDriverRefOrderByCreatedSequenceDesc(driverRef.trim());
+                    ? bindingRepo.findAllByOrderByCreatedSequenceDesc(pageable)
+                    : bindingRepo.findByDriverRefOrderByCreatedSequenceDesc(driverRef.trim(), pageable);
             return rows.stream().map(e -> toBinding(tenantId, e)).toList();
         });
     }
