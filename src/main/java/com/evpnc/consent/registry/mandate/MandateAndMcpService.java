@@ -11,6 +11,7 @@ import com.evpnc.consent.registry.outbox.OutboxSupport;
 import com.evpnc.consent.registry.safeguards.SafeguardService;
 import com.evpnc.consent.registry.shared.DomainException;
 import com.evpnc.consent.registry.shared.ErrorKind;
+import com.evpnc.consent.registry.shared.EvjListBounds;
 import com.evpnc.consent.registry.tenancy.PrincipalContext;
 import com.evpnc.consent.registry.tenancy.TenantId;
 import com.evpnc.consent.registry.tenancy.TenantScopeService;
@@ -31,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
@@ -123,6 +125,17 @@ public class MandateAndMcpService {
                 .orElseThrow(() -> new DomainException(ErrorKind.NOT_FOUND, "MANDATE_NOT_FOUND", "Mandate not found"));
         tenantScopeService.assertPrincipalCanActForDriver(principal, mandate.driverRef());
         return toView(tenantId, mandate, clock.instant());
+    }
+
+    public List<MandateView> listMandatesByDriver(
+            TenantId tenantId, PrincipalContext principal, String driverRef, Integer page, Integer size) {
+        tenantScopeService.assertPrincipalMatchesScope(tenantId, principal);
+        tenantScopeService.assertPrincipalCanActForDriver(principal, driverRef);
+        Pageable pageable = EvjListBounds.toPageRequest(page, size, 50, 200);
+        Instant now = clock.instant();
+        return repo.findMandatesByDriver(tenantId, driverRef.trim(), pageable).stream()
+                .map(m -> toView(tenantId, m, now))
+                .toList();
     }
 
     public MandateView revokeMandate(TenantId tenantId, PrincipalContext principal, UUID mandateId, String reason) {

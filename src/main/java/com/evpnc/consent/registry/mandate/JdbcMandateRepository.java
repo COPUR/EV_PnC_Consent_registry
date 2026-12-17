@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jdbc.core.JdbcAggregateTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -78,6 +79,14 @@ public class JdbcMandateRepository {
     public Optional<AgentMandate> findMandate(TenantId tenantId, UUID mandateId) {
         return schemaExecutor.executeInTenantSchema(tenantId,
                 () -> mandateRepo.findById(mandateId).map(e -> toDomain(tenantId, e)));
+    }
+
+    public List<AgentMandate> findMandatesByDriver(TenantId tenantId, String driverRef, Pageable pageable) {
+        return schemaExecutor.executeInTenantSchema(tenantId,
+                () -> mandateRepo.findByDriverRefOrderByCreatedSequenceDesc(driverRef, pageable)
+                        .stream()
+                        .map(e -> toDomain(tenantId, e))
+                        .toList());
     }
 
     public boolean isKillSwitchEnabled(TenantId tenantId, String agentId) {
